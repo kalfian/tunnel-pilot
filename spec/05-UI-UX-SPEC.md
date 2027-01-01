@@ -230,7 +230,9 @@ plus zero-or-more additive **tags** (free-form: `db`, `api`, `k8s`). Groups are
   connected — the ambient "this is live" signal.
 - **Name** (`title-sm`) + inline group hint only in filtered/flat views.
 - **Tags**: right of name, `TagPill`s.
-- **Route** (`mono`, `--text-2`): `local:port → remoteHost:port`. The arrow is a
+- **Route** (`mono`, `--text-2`): `local:port → remoteHost:port`. A reverse tunnel (03 §25)
+  reads `server:port → target:port` behind a "Reverse" badge, with a full sentence for
+  tooltips and screen readers. The arrow is a
   real glyph `→`, aligned; hosts truncate with middle-ellipsis, full value in
   tooltip + copyable.
 - **Toggle** (right): the custom 36×20 toggle. Off = disconnected; On = connect
@@ -439,6 +441,9 @@ switching (parity — keep both tab DOM mounted / stores retained, don't remount
   (parity), returns via Tauri dialog plugin.
 - **Advanced** sub-tab: keep-alive interval (seconds) + max unanswered count, each
   a labeled numeric input with `body-sm` help text.
+- **Direction (v2.6):** "Local (-L)" / "Reverse (-R)". The listener's fields always come
+  first. Reverse labels: Server bind address, Server port → Target host, Target port; a
+  `GatewayPorts` hint, amber when the bind address is not loopback.
 - **Validation:** required (Name, Host, Username, local port, remote host/port);
   port range **1–65535**; live inline errors below the field in `--status-error-fg`
   `body-sm`, field border → `--status-error`. Save disabled until valid; on submit

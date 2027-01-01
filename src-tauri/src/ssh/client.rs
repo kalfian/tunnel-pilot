@@ -365,6 +365,9 @@ pub fn build_config(cfg: &ForwardConfig) -> client::Config {
     config.keepalive_interval = Some(Duration::from_secs(cfg.effective_keepalive_interval_sec()));
     config.keepalive_max = cfg.effective_keepalive_max();
     config.preferred = preferred_algorithms();
+    // Counts channels the server opens (reverse tunnels, §25); the engine caps
+    // connections lower, this also bounds opens still waiting for an answer.
+    config.max_channels = 2 * crate::ssh::forward::MAX_REMOTE_CONNS;
     config
 }
 
@@ -413,27 +416,41 @@ pub async fn connect(
     }
 }
 
+/// Why the server does not listen for a reverse tunnel.
+pub enum RemoteListenError {
+    /// It answered no. After a dropped connection this can just mean that it
+    /// still holds the port for the old session.
+    Refused(String),
+    Other(AppError),
+}
+
 /// Ask the server to listen for a reverse tunnel (`tcpip-forward`, spec 03
 /// §25). Call after authentication.
 pub async fn request_remote_listener(
     session: &Session,
     cfg: &ForwardConfig,
-) -> Result<(), AppError> {
-    let bind = remote_bind_address(&cfg.remote_host)?;
+) -> Result<(), RemoteListenError> {
+    if cfg.remote_port == 0 {
+        // The server would pick a port we could neither show nor match.
+        return Err(RemoteListenError::Other(AppError::InvalidInput(
+            "the reverse tunnel needs a server port between 1 and 65535".into(),
+        )));
+    }
+    let bind = remote_bind_address(&cfg.remote_host).map_err(RemoteListenError::Other)?;
     let listen = host_port(&cfg.remote_host, cfg.remote_port);
     let request = session.tcpip_forward(bind, u32::from(cfg.remote_port));
     match timeout(REMOTE_LISTEN_TIMEOUT, request).await {
         Ok(Ok(_)) => Ok(()),
-        Ok(Err(russh::Error::RequestDenied)) => Err(AppError::Connection(format!(
+        Ok(Err(russh::Error::RequestDenied)) => Err(RemoteListenError::Refused(format!(
             "the SSH server refused to listen on {listen}: the port may be in use there, or \
              its sshd does not allow remote forwarding"
         ))),
-        Ok(Err(e)) => Err(AppError::Ssh(format!(
+        Ok(Err(e)) => Err(RemoteListenError::Other(AppError::Ssh(format!(
             "remote forwarding on {listen} failed: {e}"
-        ))),
-        Err(_) => Err(AppError::Connection(format!(
+        )))),
+        Err(_) => Err(RemoteListenError::Other(AppError::Connection(format!(
             "the SSH server did not answer the request to listen on {listen} (15s)"
-        ))),
+        )))),
     }
 }
 
@@ -446,8 +463,17 @@ fn remote_bind_address(host: &str) -> Result<&str, AppError> {
             "the reverse tunnel has no server bind address".into(),
         )),
         "*" => Ok(""),
-        host => Ok(host),
+        host => Ok(unbracket(host)),
     }
+}
+
+/// `[::1]` → `::1`: people write IPv6 hosts both ways, sockets and sshd take
+/// only the bare form.
+pub fn unbracket(host: &str) -> &str {
+    host.trim()
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host.trim())
 }
 
 /// Authenticate the session — password OR identity file, mutually exclusive,
@@ -807,5 +833,6 @@ mod tests {
         ));
         assert_eq!(remote_bind_address("*").unwrap(), "");
         assert_eq!(remote_bind_address("localhost").unwrap(), "localhost");
+        assert_eq!(remote_bind_address("[::1]").unwrap(), "::1");
     }
 }

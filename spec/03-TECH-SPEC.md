@@ -1763,18 +1763,25 @@ Requested in GitHub issue #5. A forward has a `direction` ([04 §1](04-DATA-MODE
 2. **Connect.** No local listener is bound. After authentication (and first-use pinning) the
    engine sends `tcpip-forward` (15 s) and the tunnel is `connected` only once the server
    accepted it. A refusal (port in use, or `AllowTcpForwarding` off) is an ordinary failed
-   attempt: it is retried with backoff, because after a dropped connection the server may
-   hold the port until it notices the old session died.
+   attempt: it is retried with backoff. When the tunnel had been connected before, the server may still
+   hold the port for the dead session (sshd keeps one for hours without
+   `ClientAliveInterval`), so once the normal retries are used up it keeps trying every 60 s;
+   "Retry" cuts that wait short.
 3. **Bind address.** Default `localhost`. `*` is sent as the empty string (every interface).
    A blank address is refused, never sent: on the wire it would mean "every interface".
    sshd ignores a non-loopback bind address unless `GatewayPorts` allows it, and does not
    say so; the form explains this.
-4. **Port** 1–65535. Port 0 (server picks) is not supported.
+4. **Port** 1–65535. Port 0 (server picks) is not supported and is refused at dial time.
 5. **Incoming channels.** Only `forwarded-tcpip` channels for the requested port are taken;
    any other server-opened channel is refused, and a local forward refuses all of them. The
    local target is dialled first (10 s) and the channel accepted only then, so the remote
    client sees a refusal when nothing listens here. An unreachable target does NOT count
    towards the dead-channel teardown (§1): the SSH session is fine.
+   **Limits:** 128 connections per reverse tunnel (more are refused with
+   `ResourceShortage`), and a target that accepts no data for 120 s is dropped, so whoever
+   reaches the server port cannot use up this process's file descriptors.
+   **Half-close** (both directions, `-L` too): EOF on one side is passed on and the other side
+   continues until it ends or is silent for 5 min.
 6. **Conflicts.** Two reverse tunnels with the same SSH host and port, bind address and
    server port want one listener: connecting one disconnects the other, like two local
    forwards on one local port. A local and a remote forward never conflict.
@@ -1783,8 +1790,12 @@ Requested in GitHub issue #5. A forward has a `direction` ([04 §1](04-DATA-MODE
 
 Surfaces: a direction choice in the forward form; CLI `add` / `edit`
 `--remote-forward, -R [bind:]serverPort:localHost:localPort`; a `TYPE` column in `list`
-(last, so older scripts keep their columns); `R:<port>` in the tray menu; `copy_ssh_command`
+(last, so older scripts keep their columns); the CLI refuses `-R` when the running
+app/daemon is older than 2.6, which would ignore `direction` and save a local forward; `R:<port>` in the tray menu; `copy_ssh_command`
 (§17).
+
+Downgrade: an app older than 2.6 ignores `direction`, so it reads a reverse tunnel from a
+config or backup as a local one.
 
 ### Security
 A reverse tunnel lets whoever can reach the server's port reach the chosen local target. The

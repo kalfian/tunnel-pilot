@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot, watch, Notify};
+use tokio::sync::{mpsc, oneshot, watch, Notify, Semaphore};
 use tokio::time::{interval, timeout, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
@@ -25,6 +25,7 @@ use crate::error::AppError;
 use crate::ssh::client::{self, RemoteConn, Session};
 use crate::ssh::forward::{
     spawn_forward_conn, spawn_remote_conn, ForwardFailSignal, MAX_FORWARD_FAILURES,
+    MAX_REMOTE_CONNS,
 };
 use crate::ssh::reconnect::backoff;
 use crate::ssh::stats::StatsInner;
@@ -43,6 +44,12 @@ const LIVENESS_POLL: Duration = Duration::from_secs(1);
 const STATS_PROBE: Duration = Duration::from_secs(3);
 /// RTT probe timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Pause after a failed `accept` (e.g. out of file descriptors), which would
+/// otherwise fail again at once and spin.
+const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
+/// Retry cadence, once the normal retries are used up, for a reverse tunnel
+/// whose port the server still holds for a dead session (spec 03 §25).
+const LISTEN_RETRY_DELAY: Duration = Duration::from_secs(60);
 /// Upper bound on the best-effort SSH-disconnect during teardown (F32). Sending
 /// `Msg::Disconnect` only queues on the session's channel, but a wedged session
 /// must never let teardown stall past cancel latency.
@@ -75,6 +82,22 @@ impl Inbound {
                 // The session ended; the liveness poll tears the attempt down.
                 None => std::future::pending().await,
             },
+        }
+    }
+}
+
+/// Why an attempt failed before reaching `connected`.
+struct DialError {
+    error: AppError,
+    /// The server refused a reverse tunnel's listener.
+    listen_refused: bool,
+}
+
+impl From<AppError> for DialError {
+    fn from(error: AppError) -> Self {
+        Self {
+            error,
+            listen_refused: false,
         }
     }
 }
@@ -307,6 +330,7 @@ async fn supervise(
     };
 
     let mut reconnect_attempt: u32 = 0;
+    let mut was_connected = false;
 
     'supervisor: loop {
         // ---- per-attempt reset (F27a/F30) ----
@@ -364,7 +388,10 @@ async fn supervise(
                 }
             }
             Some(Ok(pair)) => pair,
-            Some(Err(e)) => {
+            Some(Err(DialError {
+                error: e,
+                listen_refused,
+            })) => {
                 // Surface the EXACT russh failure reason (KEX/host-key/cipher
                 // negotiation, bind, or auth) — otherwise only the later
                 // "disconnected" line is logged and the real cause is hidden.
@@ -377,7 +404,11 @@ async fn supervise(
                 // variable: with no pinned key, an unattended retry would trust
                 // whatever answers next (spec 03 §24) — the user retries.
                 let fatal = matches!(e, AppError::HostKeyMismatch(_) | AppError::InvalidInput(_))
-                    || crate::ops::variables::sends_secret_unpinned(&state, &cfg);
+                    || crate::ops::variables::sends_secret_unpinned(
+                        &state,
+                        // The attempt may have pinned the key before failing.
+                        &state.get_config(&id).unwrap_or_else(|| (*cfg).clone()),
+                    );
                 match handle_teardown(
                     TeardownCtx {
                         state: &state,
@@ -386,6 +417,7 @@ async fn supervise(
                         retry_notify: &retry_notify,
                         settings: &settings,
                         fatal,
+                        patient: listen_refused && was_connected,
                     },
                     &mut reconnect_attempt,
                     e.to_string(),
@@ -401,6 +433,7 @@ async fn supervise(
 
         // ---- CONNECTED ----
         reconnect_attempt = 0; // success resets backoff
+        was_connected = true;
         stats.mark_connected();
         let out = state
             .registry
@@ -468,6 +501,7 @@ async fn supervise(
                         retry_notify: &retry_notify,
                         settings: &settings,
                         fatal: false,
+                        patient: false,
                     },
                     &mut reconnect_attempt,
                     "connection lost".to_string(),
@@ -493,6 +527,7 @@ async fn supervise(
                         retry_notify: &retry_notify,
                         settings: &settings,
                         fatal: false,
+                        patient: false,
                     },
                     &mut reconnect_attempt,
                     "connection lost (wake probe)".to_string(),
@@ -516,7 +551,7 @@ async fn supervise(
 async fn bind_connect_auth(
     state: &Arc<AppState>,
     cfg: &ForwardConfig,
-) -> Result<(Inbound, Session), AppError> {
+) -> Result<(Inbound, Session), DialError> {
     let listener = match cfg.direction {
         ForwardDirection::Local => {
             let addr = format!("{}:{}", cfg.local_bind_address, cfg.local_port);
@@ -538,9 +573,9 @@ async fn bind_connect_auth(
             state
                 .registry
                 .set_host_key_mismatch(&cfg.id, Some(*mismatch));
-            return Err(AppError::HostKeyMismatch(message));
+            return Err(AppError::HostKeyMismatch(message).into());
         }
-        Err(client::ConnectError::Other(e)) => return Err(e),
+        Err(client::ConnectError::Other(e)) => return Err(e.into()),
     };
     client::authenticate(&mut session, cfg, state).await?;
     // Trust on first use: pin the key only after authentication succeeded, so a
@@ -561,10 +596,19 @@ async fn bind_connect_auth(
     let inbound = match (listener, incoming) {
         (Some(listener), _) => Inbound::Local(listener),
         (None, Some(incoming)) => {
-            client::request_remote_listener(&session, cfg).await?;
+            match client::request_remote_listener(&session, cfg).await {
+                Ok(()) => {}
+                Err(client::RemoteListenError::Other(e)) => return Err(e.into()),
+                Err(client::RemoteListenError::Refused(message)) => {
+                    return Err(DialError {
+                        error: AppError::Connection(message),
+                        listen_refused: true,
+                    })
+                }
+            }
             Inbound::Remote(incoming)
         }
-        (None, None) => return Err(AppError::Connection("tunnel has no listener".into())),
+        (None, None) => return Err(AppError::Connection("tunnel has no listener".into()).into()),
     };
     Ok((inbound, session))
 }
@@ -623,6 +667,7 @@ async fn accept_loop(ctx: AcceptCtx<'_>) -> Disposition {
     // publish tick, and a wake probe signals `wake_dead` on failure.
     let probe_in_flight = Arc::new(AtomicBool::new(false));
     let wake_dead = Arc::new(Notify::new());
+    let remote_slots = Arc::new(Semaphore::new(MAX_REMOTE_CONNS));
 
     loop {
         tokio::select! {
@@ -644,6 +689,7 @@ async fn accept_loop(ctx: AcceptCtx<'_>) -> Disposition {
                             ctx.cfg.clone(),
                             ctx.stats.clone(),
                             ctx.attempt_cancel.clone(),
+                            &remote_slots,
                         );
                     }
                     Ok(Incoming::Local(sock)) => {
@@ -658,6 +704,7 @@ async fn accept_loop(ctx: AcceptCtx<'_>) -> Disposition {
                     }
                     Err(e) => {
                         tracing::warn!(tunnel = %ctx.id, error = %e, "accept error");
+                        tokio::time::sleep(ACCEPT_ERROR_DELAY).await;
                     }
                 }
             }
@@ -795,6 +842,9 @@ struct TeardownCtx<'a> {
     settings: &'a crate::state::models::AppSettings,
     /// Park in `error` regardless of auto-reconnect (e.g. a refused host key).
     fatal: bool,
+    /// Keep retrying past the retry limit, slowly: the cause clears by itself
+    /// once the server notices the old session is dead (spec 03 §25).
+    patient: bool,
 }
 
 async fn handle_teardown(
@@ -810,6 +860,7 @@ async fn handle_teardown(
         retry_notify,
         settings,
         fatal,
+        patient,
     } = ctx;
 
     // A concurrent user disconnect already cancelled the parent → just exit; the
@@ -819,9 +870,8 @@ async fn handle_teardown(
         return Flow::Exit;
     }
 
-    let eligible = !fatal
-        && settings.auto_reconnect
-        && *reconnect_attempt < settings.auto_reconnect_max_retries;
+    let retries_left = *reconnect_attempt < settings.auto_reconnect_max_retries;
+    let eligible = !fatal && settings.auto_reconnect && (retries_left || patient);
 
     if eligible {
         // Transient error between attempts; status stays error only until the
@@ -840,6 +890,22 @@ async fn handle_teardown(
             // and no budget consumed. A concurrent user disconnect still wins on
             // the next attempt's cancellation-aware connect.
             return Flow::Reconnect;
+        }
+        if !retries_left {
+            // Patient wait: long enough that "Retry" must be able to cut it short.
+            let wait = tokio::time::sleep(LISTEN_RETRY_DELAY);
+            tokio::pin!(wait);
+            loop {
+                tokio::select! {
+                    _ = parent.cancelled() => return Flow::Exit,
+                    _ = &mut wait => return Flow::Reconnect,
+                    _ = retry_notify.notified() => {
+                        if state.registry.take_retry_requested(id) {
+                            return Flow::Reconnect;
+                        }
+                    }
+                }
+            }
         }
         let delay = backoff(settings.auto_reconnect_delay_sec, *reconnect_attempt);
         *reconnect_attempt += 1;

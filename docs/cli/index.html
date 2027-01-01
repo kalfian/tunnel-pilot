@@ -216,8 +216,8 @@
         "applicationCategory": "DeveloperApplication",
         "applicationSubCategory": "SSH tunnel daemon",
         "operatingSystem": "Linux, macOS",
-        "softwareVersion": "2.5.0",
-        "releaseNotes": "https://github.com/kalfian/tunnel-pilot/releases/tag/v2.5.0",
+        "softwareVersion": "2.6.0",
+        "releaseNotes": "https://github.com/kalfian/tunnel-pilot/releases/tag/v2.6.0",
         "downloadUrl": "https://github.com/kalfian/tunnel-pilot/releases/latest",
         "installUrl": "https://kalfian.github.io/tunnel-pilot/cli/#install",
         "offers": {
@@ -243,6 +243,7 @@
           "Auto-reconnect with exponential backoff and SSH keep-alive",
           "Groups, tags, live stats, activity log and backup export/import",
           "Passwords in the OS keychain, or a 0600 file where no keychain exists",
+          "Reverse SSH tunnels (ssh -R) kept up as a service",
           "Variables: share one SSH username or password across tunnels",
           "SSH host-key pinning: pinned on first connect, ~/.ssh/known_hosts honoured read-only, a changed key is refused until trusted",
           "Single binary of about 10 MB: Linux x86_64 and aarch64 (static), and macOS",
@@ -1164,6 +1165,7 @@
 
         <ul class="parity reveal">
           <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><b>Local port forwards</b> &mdash; <code class="mono">ssh -L</code> with a password or an identity file.</span></li>
+          <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><b>Reverse tunnels</b> &mdash; <code class="mono">ssh -R</code>: the SSH server listens, connections come back to you.</span></li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><b>Groups and tags</b> to sort forwards by environment.</span></li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><b>Auto-reconnect</b> with SSH keep-alive liveness.</span></li>
           <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><b>Live stats</b> per tunnel &mdash; connections, traffic, latency, uptime.</span></li>

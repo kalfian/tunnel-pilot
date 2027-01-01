@@ -16,7 +16,7 @@
   <b>Website</b>: <a href="https://kalfian.github.io/tunnel-pilot">kalfian.github.io/tunnel-pilot</a>
 </p>
 
-**Tunnel Pilot is a free, open-source SSH tunnel manager and port forwarder.** Save your SSH local port forwards (`ssh -L`) once, then toggle them from the menu bar (macOS) or system tray (Windows, Linux) and let them reconnect on their own. For servers, homelabs and a Raspberry Pi there is **[Tunnel Pilot CLI](#tunnel-pilot-cli-server)**: the same features as a daemon you manage from the terminal or a browser-based web UI.
+**Tunnel Pilot is a free, open-source SSH tunnel manager and port forwarder.** Save your SSH port forwards — local (`ssh -L`) and reverse (`ssh -R`) — once, then toggle them from the menu bar (macOS) or system tray (Windows, Linux) and let them reconnect on their own. For servers, homelabs and a Raspberry Pi there is **[Tunnel Pilot CLI](#tunnel-pilot-cli-server)**: the same features as a daemon you manage from the terminal or a browser-based web UI.
 
 Manage your SSH tunnels with ease — toggle connections on/off directly from the tray menu, configure tunnels through a clean settings window, and get status at a glance. Tunnel Pilot lives entirely in the menu bar (macOS) or system tray (Windows/Linux) — no Dock icon by default.
 
@@ -38,6 +38,7 @@ Manage your SSH tunnels with ease — toggle connections on/off directly from th
 - **System Tray / Menu Bar** — Lives entirely in the menu bar (macOS) or system tray (Windows/Linux); dynamic tray icon shows the active connection count.
 - **Quick Toggle** — Turn SSH tunnels on/off from the tray menu or the window with colored status indicators (connected / connecting / error / disconnected).
 - **Full CRUD** — Add / edit / duplicate / delete tunnel configurations; drag to reorder or drag a tunnel between groups; edit from each row's actions.
+- **Reverse Tunnels (`ssh -R`)** — Let the SSH server listen and bring its connections to a service on your machine or network, with the same auto-reconnect, host-key pinning and stats as a local forward. The server listens on `localhost` by default; a wider bind address needs `GatewayPorts` in its sshd config.
 - **Command Palette (⌘K)** — Fuzzy-search every action: connect/disconnect, jump to a view, toggle theme, check for updates, and more.
 - **Groups & Tags** — Organize tunnels into collapsible groups and filter by tag; start/stop a whole group at once.
 - **Password & Identity File Auth** — SSH password or identity file. Passwords are stored in your **OS keychain** (Keychain / Windows Credential Manager / Secret Service), with an owner-only (`0600`) local file as the fallback when no keychain is available (that file is plaintext — prefer identity files on such machines).
@@ -47,7 +48,7 @@ Manage your SSH tunnels with ease — toggle connections on/off directly from th
 - **Backup & Restore** — Export/import configurations as JSON (passwords excluded for security; identity file paths included). Non-destructive **merge** or **replace** import.
 - **Launch at Login** — Start Tunnel Pilot automatically when you log in.
 - **Signed Auto-Updates** — Update bundles are **minisign-signed** and verified against a public key embedded in the app before install (see [Security & signing](#security--signing)).
-- **Copy SSH Command** — Copy the equivalent `ssh -N -L …` command for any tunnel.
+- **Copy SSH Command** — Copy the equivalent `ssh -N -L …` (or `-R`) command for any tunnel.
 - **Logs Viewer** — In-memory activity log (last 500 entries) with copy/clear.
 - **CLI / automation (macOS & Linux)** — Control the running app from a terminal or a script: `tunnel-pilot list|status|connect|disconnect`, create and edit forwards (`add|edit|remove|set-password`), with `--json` output and meaningful exit codes. See [CLI / automation](#cli--automation).
 - **Tunnel Pilot CLI for servers** — The same features as a headless product: `tunnel-pilot-cli` runs as a systemd/launchd service and is managed from the terminal or a **web UI** (the same interface, login-protected, port 1855). See [Tunnel Pilot CLI (server)](#tunnel-pilot-cli-server).
@@ -135,8 +136,8 @@ Both run locally — they do not need the app to be running.
 | `tunnel-pilot connect <id\|name>` | Connect and **wait** for `connected` or `error`. Already connected (or connecting)? It reports that and leaves the tunnel alone — add `--force` to tear down and re-dial |
 | `tunnel-pilot disconnect <id\|name>` | Disconnect (waits for teardown) |
 | `tunnel-pilot connect-all` / `disconnect-all` | The tray's Start All / Stop All |
-| `tunnel-pilot add <name> --ssh user@host[:port] --forward [bind:]lport:host:rport (--identity <key> \| --password \| --password-stdin)` | Create a forward (`--forward` uses `ssh -L` syntax) |
-| `tunnel-pilot edit <id\|name> [--name …] [--ssh …] [--forward …] [--identity …] [--password] …` | Change a forward (a live one is disconnected first) |
+| `tunnel-pilot add <name> --ssh user@host[:port] (--forward [bind:]lport:host:rport \| --remote-forward [bind:]sport:host:lport) (--identity <key> \| --password \| --password-stdin)` | Create a forward (`--forward` uses `ssh -L` syntax, `--remote-forward` / `-R` uses `ssh -R` syntax) |
+| `tunnel-pilot edit <id\|name> [--name …] [--ssh …] [--forward …\|--remote-forward …] [--identity …] [--password] …` | Change a forward (a live one is disconnected first) |
 | `tunnel-pilot remove <id\|name>` | Delete a forward and its stored password |
 | `tunnel-pilot set-password <id\|name> [--password-stdin]` / `clear-password <id\|name>` | Store (prompted, echo off) or delete the password |
 | `tunnel-pilot trust-host-key <id\|name>` / `forget-host-key <id\|name>` | Accept a server's changed host key (after verifying it) / drop the pinned key |

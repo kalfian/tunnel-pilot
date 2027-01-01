@@ -1,11 +1,11 @@
 # Tunnel Pilot
 
-> Tunnel Pilot is a free, open-source (MIT) SSH tunnel manager and port forwarder: it saves SSH local port forwards (`ssh -L`) and keeps them connected. It ships as two products built from one codebase with identical features: Tunnel Pilot (desktop), a tray / menu-bar app with a window for macOS, Windows and Linux, and Tunnel Pilot CLI (server), a daemon with no window, managed from the terminal and from a web UI.
+> Tunnel Pilot is a free, open-source (MIT) SSH tunnel manager and port forwarder: it saves SSH local and reverse port forwards (`ssh -L`, `ssh -R`) and keeps them connected. It ships as two products built from one codebase with identical features: Tunnel Pilot (desktop), a tray / menu-bar app with a window for macOS, Windows and Linux, and Tunnel Pilot CLI (server), a daemon with no window, managed from the terminal and from a web UI.
 
-Tunnel Pilot replaces repeated `ssh -L` commands with saved forwards that can be toggled, grouped and kept connected. Current version: 2.4.0 (November 2026). Since version 2.0 it is written in Rust with Tauri v2 and a Svelte frontend; version 1 (v1.0–v1.4, March–June 2026) was a Flutter app and is no longer maintained.
+Tunnel Pilot replaces repeated `ssh -L` commands with saved forwards that can be toggled, grouped and kept connected. Current version: 2.6.0 (January 2027). Since version 2.0 it is written in Rust with Tauri v2 and a Svelte frontend; version 1 (v1.0–v1.4, March–June 2026) was a Flutter app and is no longer maintained.
 
 - Full documentation for LLMs: https://kalfian.github.io/tunnel-pilot/llms-full.txt
-- Last updated: 2026-11-09
+- Last updated: 2027-01-01
 
 ## Shared Features (both products)
 
@@ -16,6 +16,7 @@ Tunnel Pilot replaces repeated `ssh -L` commands with saved forwards that can be
 - Backup export and import (backups never contain passwords)
 - Cmd/Ctrl+K command palette
 - Passwords stored in the OS keychain, or a separate 0600 file when no keychain is available
+- Reverse tunnels (`ssh -R`): the SSH server listens and connections are delivered to a service on your side; form choice "Reverse (-R)", or `add --remote-forward [bind:]serverPort:host:port` in the CLI
 - Variables: define a username or password once and reuse it across forwards — `{{NAME}}` in the SSH username for a plain variable, a secret variable as the password (kept in the keychain, never displayed or exported); a change applies on each tunnel's next connection (`var set` / `var list` / `var rm` in the CLI)
 - SSH host-key pinning: each forward pins its server's host key on the first connection and honours ~/.ssh/known_hosts (read-only); a changed key is refused, never retried automatically, until the user verifies and trusts it (`trust-host-key` in the CLI)
 - License: MIT; source: https://github.com/kalfian/tunnel-pilot

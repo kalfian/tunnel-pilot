@@ -24,6 +24,7 @@ use crate::cli::protocol::{
 };
 use crate::credentials::CredentialStore;
 use crate::error::AppError;
+use crate::state::models::ForwardDirection;
 
 /// Every CRUD round-trip is quick (an `edit` of a live forward waits for its
 /// teardown, which the engine bounds well below this).
@@ -89,10 +90,42 @@ fn simple(path: &Path, cmd: CliCommand, target: &str) -> Result<CliResponse, i32
     round_trip(path, &targeted(cmd, target))
 }
 
+/// The first app/daemon version that knows reverse tunnels.
+const REVERSE_SINCE: (u32, u32) = (2, 6);
+
+/// An older app/daemon (still running after an upgrade) ignores `direction` and
+/// would save a LOCAL forward, so ask its version before sending a reverse one.
+fn require_reverse_support(path: &Path, fields: &ForwardFields) -> Result<(), i32> {
+    if fields.direction != Some(ForwardDirection::Remote) {
+        return Ok(());
+    }
+    let response = round_trip(path, &CliRequest::new(CliCommand::Version))?;
+    match response.data {
+        Some(CliData::Version { app_version, .. }) if !knows_reverse(&app_version) => {
+            eprintln!(
+                "error: the running app or daemon is {app_version}, which has no reverse \
+                 tunnels; restart it to finish the upgrade (2.6.0 or later is needed)"
+            );
+            Err(EXIT_INTERNAL)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether `major.minor…` is at least [`REVERSE_SINCE`]. Pure.
+fn knows_reverse(version: &str) -> bool {
+    let mut parts = version.split('.').map_while(|p| p.parse::<u32>().ok());
+    match (parts.next(), parts.next()) {
+        (Some(major), Some(minor)) => (major, minor) >= REVERSE_SINCE,
+        _ => false,
+    }
+}
+
 fn add(path: &Path, fields: &ForwardFields, password: PasswordSource) -> Result<CliResponse, i32> {
     let name = fields.name.clone().unwrap_or_default();
     // Read the secret BEFORE creating anything, so a cancelled prompt never
     // leaves a forward behind that cannot authenticate.
+    require_reverse_support(path, fields)?;
     let secret = read_password(password, &name)?;
     let fields = with_absolute_identity(fields.clone())?;
     let request = CliRequest {
@@ -109,6 +142,7 @@ fn edit(
     fields: &ForwardFields,
     password: PasswordSource,
 ) -> Result<CliResponse, i32> {
+    require_reverse_support(path, fields)?;
     let secret = read_password(password, target)?;
     let mut fields = with_absolute_identity(fields.clone())?;
     if secret.is_some() {
@@ -477,6 +511,20 @@ mod tests {
         assert!(absolute_path("rel/key").is_absolute());
         // `~user` is not expanded (no passwd lookup); it stays relative → cwd.
         assert!(absolute_path("~other/key").ends_with("~other/key"));
+    }
+
+    #[test]
+    fn reverse_needs_2_6_or_later() {
+        for (version, ok) in [
+            ("2.5.0", false),
+            ("2.6.0", true),
+            ("2.10.1", true),
+            ("3.0.0", true),
+            ("1.9.9", false),
+            ("", false),
+        ] {
+            assert_eq!(knows_reverse(version), ok, "{version}");
+        }
     }
 
     #[test]

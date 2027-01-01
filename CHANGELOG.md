@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2027-01-01
+
+### Added
+- **Reverse tunnels (`ssh -R`)** — The SSH server listens on a port and brings its connections to a service on your machine or network, in both products. Requested in [#5](https://github.com/kalfian/tunnel-pilot/issues/5).
+  - Pick **Reverse (-R)** under Port forwarding when you add or edit a tunnel, or use `add` / `edit` with `--remote-forward` (`-R`) `[bind:]serverPort:host:port`.
+  - They reconnect, pin host keys, use variables and show stats like local tunnels. Reverse tunnels carry a badge, and typing "reverse" in the filter or the command palette finds them.
+  - The server listens on `localhost` unless you choose another address. A wider address also needs `GatewayPorts` in the server's sshd config; without it sshd listens on loopback only and does not report it.
+  - One reverse tunnel serves up to 128 connections at a time.
+  - If the connection drops and the server still holds the port for the old session, the tunnel keeps trying every minute after the normal retries. Setting `ClientAliveInterval` in the server's sshd config makes it let go sooner.
+  - After upgrading the server edition, restart the daemon before adding a reverse tunnel (the CLI tells you). Versions before 2.6 read a reverse tunnel in a config or backup as a local one.
+  - The server port must be a fixed one (1–65535); letting the server pick a port is not supported yet.
+
+### Changed
+- CLI: `list` has a new last column `TYPE` (an error message, if any, follows it), and `status` prints a `type` line.
+- On phones, the two sides of a tunnel in the web form are stacked instead of squeezed.
+
+### Fixed
+- A client that closes its sending side and then waits for the answer (`nc -N`, for example) lost the answer. Tunnels now pass the end of input on and deliver the rest.
+- When the system ran out of file descriptors, a tunnel's listener retried without pause and used a full CPU core.
+
+### Security
+- Updated the SSH library (russh) from 0.62.4 to 0.67.1. In the old version a malicious or compromised SSH server could make the app's memory grow without limit or freeze a tunnel's traffic.
+- If a server presents a different host key while a connection is being re-keyed, the connection is now closed.
+
 ## [2.5.0] - 2026-11-19
 
 ### Added

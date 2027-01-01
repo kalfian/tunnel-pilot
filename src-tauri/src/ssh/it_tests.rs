@@ -1629,3 +1629,152 @@ async fn remote_forward_listens_again_after_reconnect() {
         .unwrap();
     ssh.kill().await;
 }
+
+#[tokio::test]
+async fn half_closed_connection_still_gets_its_answer() {
+    // A target that answers only after the request's EOF (`nc -N` style).
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_port = target.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = target.accept().await {
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let _ = sock.read_to_end(&mut request).await;
+                request.reverse();
+                let _ = sock.write_all(&request).await;
+            });
+        }
+    });
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let state = make_state(false, 0);
+    let (server_port, local_port) = (free_port().await, free_port().await);
+    start_tunnel(
+        &state,
+        remote_config("rev", server_port, ssh.port, target_port),
+    )
+    .await;
+    start_tunnel(
+        &state,
+        base_config("fwd", local_port, ssh.port, target_port),
+    )
+    .await;
+    assert!(connected(&state, "rev").await && connected(&state, "fwd").await);
+
+    for (id, port) in [("rev", server_port), ("fwd", local_port)] {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client.write_all(b"abc").await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut answer))
+            .await
+            .expect("closed after the answer")
+            .unwrap();
+        assert_eq!(answer, b"cba", "{id}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stats = state.registry.runtime(id).unwrap().stats;
+        assert_eq!(stats.active_connections, 0, "{id} released");
+        engine::disconnect_forward(&state, id, true).await.unwrap();
+    }
+    ssh.kill().await;
+}
+
+#[tokio::test]
+async fn reverse_tunnel_caps_its_connections() {
+    use crate::ssh::forward::MAX_REMOTE_CONNS;
+    let echo = start_echo_target().await;
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let server_port = free_port().await;
+    let state = make_state(false, 0);
+    start_tunnel(
+        &state,
+        remote_config("rev", server_port, ssh.port, echo.port),
+    )
+    .await;
+    assert!(connected(&state, "rev").await);
+
+    let mut clients = Vec::new();
+    for _ in 0..MAX_REMOTE_CONNS + 40 {
+        clients.push(
+            TcpStream::connect(("127.0.0.1", server_port))
+                .await
+                .unwrap(),
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let active = state
+        .registry
+        .runtime("rev")
+        .unwrap()
+        .stats
+        .active_connections;
+    assert_eq!(active, MAX_REMOTE_CONNS);
+
+    // Slots come back, and the tunnel never went down.
+    drop(clients);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        echo_via(server_port, b"x").await.as_deref(),
+        Some(&b"x"[..])
+    );
+    engine::disconnect_forward(&state, "rev", true)
+        .await
+        .unwrap();
+    ssh.kill().await;
+}
+
+#[tokio::test]
+async fn port_held_after_a_drop_is_retried_past_the_limit() {
+    use crate::state::models::ForwardStatus;
+    let echo = start_echo_target().await;
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let server_port = free_port().await;
+    let state = make_state(true, 0); // no retries at all
+    start_tunnel(
+        &state,
+        remote_config("rev", server_port, ssh.port, echo.port),
+    )
+    .await;
+    assert!(connected(&state, "rev").await);
+
+    // The session drops; the "old session" still holds the port on return.
+    let fixed_port = Some(ssh.port);
+    ssh.kill().await;
+    let mut held = TcpListener::bind(("127.0.0.1", server_port)).await;
+    for _ in 0..100 {
+        if held.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        held = TcpListener::bind(("127.0.0.1", server_port)).await;
+    }
+    let held = held.expect("port freed by the dead server");
+    let ssh = start_ssh_server(StartOpts {
+        fixed_port,
+        ..Default::default()
+    })
+    .await;
+    assert!(wait_status(&state, "rev", ForwardStatus::Error, Duration::from_secs(5)).await);
+    engine::retry_forward(&state, "rev").await.unwrap();
+    let refused = |s: &Arc<AppState>| {
+        s.registry
+            .runtime("rev")
+            .and_then(|r| r.last_error)
+            .is_some_and(|e| e.contains("refused to listen"))
+    };
+    for _ in 0..100 {
+        if refused(&state) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(refused(&state));
+
+    // Waiting for the slow retry; "Retry" cuts it short once the port is free.
+    drop(held);
+    engine::retry_forward(&state, "rev").await.unwrap();
+    assert!(connected(&state, "rev").await);
+    engine::disconnect_forward(&state, "rev", true)
+        .await
+        .unwrap();
+    ssh.kill().await;
+}

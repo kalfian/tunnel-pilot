@@ -631,6 +631,13 @@ Superseded design (2026-11-06, Kalfian): the first cut (`0bf03aa`, pushed to mas
       "reconnect to apply".
 - [ ] E2E against real OpenSSH (see 03 §24 acceptance).
 
+## M13 — Reverse tunnels (03 §25), both products
+- [x] russh 0.62.4 → 0.67.1 (client-side advisories; rekey must keep the host key).
+- [x] `direction` on forwards; engine `Inbound` source; `tcpip-forward`; CLI `-R`; form, badge,
+      search, tray label.
+- [x] Embedded-server tests and E2E against real OpenSSH 10 (see 03 §25 acceptance).
+- Not done: port 0 (server-assigned port), Unix-socket forwards.
+
 ## M3 review outcome (focused code-review) — CLEAN
 CONTINUE — 0 blockers, 0 majors; all 6 lifecycle concerns verified against code (quit teardown uses real parent-cancel+join; close=hide single-registration; single-instance plugin-first; dock truth matches v1; tray debounce trailing-edge, no dropped final state; §4 hygiene clean).
 Defensive follow-ups (non-blocking — do in a pre-cutover hardening pass):
