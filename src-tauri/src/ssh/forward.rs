@@ -36,8 +36,6 @@ const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCAL_WRITE_STALL: Duration = Duration::from_secs(120);
 /// Most bytes moved in one write.
 const CHUNK: usize = 16 * 1024;
-/// Time for the session to take a channel's closing message.
-const CHANNEL_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a half-closed connection may stay silent.
 const HALF_CLOSED_IDLE: Duration = Duration::from_secs(300);
 /// Connections one reverse tunnel serves at a time. Whoever reaches the
@@ -301,9 +299,13 @@ async fn pipe_bidirectional(
         _ = idle => {}
         _ = attempt_cancel.cancelled() => {}
     }
-    // Dropping the halves does not close the channel. Bounded, because a wedged
-    // session may not take the message.
-    let _ = timeout(CHANNEL_CLOSE_TIMEOUT, channel_w.close()).await;
+    // Dropping the halves does not close the channel. On a congested link the
+    // session takes the message late, so send it from a task of its own: giving
+    // up would leave the client hanging. It ends with the session at the latest.
+    drop(channel_r);
+    tokio::spawn(async move {
+        let _ = channel_w.close().await;
+    });
 }
 
 #[cfg(test)]
