@@ -280,7 +280,7 @@ async fn host_guard(State(ctx): State<Arc<Ctx>>, req: Request, next: Next) -> Re
         .and_then(|v| v.to_str().ok())
         .is_some_and(|h| host_allowed(h, &ctx.options));
     let forwarded_ok = forwarded(headers, "x-forwarded-host", &ctx.options)
-        .map_or(true, |h| host_allowed(h, &ctx.options));
+        .is_none_or(|h| host_allowed(h, &ctx.options));
     if host_ok && forwarded_ok {
         next.run(req).await
     } else {

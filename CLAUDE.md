@@ -5,7 +5,7 @@ system tray — no Dock icon on macOS by default; the webview is destroyed while
 is hidden so idle footprint stays small.
 
 **Stack:** Rust + Tauri v2 backend, Svelte 5 + TypeScript + Vite frontend. SSH via
-`russh` 0.62 (pure-Rust async on tokio). State persisted as JSON in the OS app-config dir;
+`russh` 0.67 (pure-Rust async on tokio). State persisted as JSON in the OS app-config dir;
 passwords in the OS keychain (`keyring`) with a plaintext-fallback file when no keychain is
 available. Signed self-updates via `tauri-plugin-updater` (minisign).
 

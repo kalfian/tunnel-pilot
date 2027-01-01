@@ -4,7 +4,7 @@ version = "2.5.0"
 description = "Cross-platform SSH local port forwarding manager"
 authors = ["Kalfian"]
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.89"
 # `pnpm tauri build|dev` and a bare `cargo run` mean the desktop app.
 default-run = "tunnel-pilot"
 
@@ -67,7 +67,10 @@ tauri-plugin-clipboard-manager = { version = "2", optional = true }
 # `server` `Handler` traits are native-async (RPITIT: `fn -> impl Future`), so
 # impls use plain `async fn` — no `async-trait` crate needed anymore. Keys now
 # live under `russh::keys` (the separate `russh-keys` crate is gone).
-russh = "0.62"
+# 0.67.1 is the security floor: earlier releases let a hostile server grow client
+# memory or stall channel writes (GHSA-4p9f-7p9m-5vfg, GHSA-fw5c-8223-6h42,
+# GHSA-m769-ww2m-fh88).
+russh = "0.67.1"
 # No-echo password prompt for `set-password` / `add --password` / `web set-password`.
 rpassword = "7"
 

@@ -184,11 +184,10 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
         russh::keys::PrivateKey::from(russh::keys::ssh_key::private::Ed25519Keypair::from_seed(
             &[opts.host_key_seed.unwrap_or(7); 32],
         ));
-    let config = Arc::new(russh::server::Config {
-        keys: vec![host_key],
-        inactivity_timeout: Some(Duration::from_secs(3600)),
-        ..Default::default()
-    });
+    let mut config = russh::server::Config::default();
+    config.keys = vec![host_key];
+    config.inactivity_timeout = Some(Duration::from_secs(3600));
+    let config = Arc::new(config);
     let addr = format!("127.0.0.1:{}", opts.fixed_port.unwrap_or(0));
     // A fixed port may still be held for a moment by a server that was just
     // killed (its accept loop exits asynchronously): retry briefly.

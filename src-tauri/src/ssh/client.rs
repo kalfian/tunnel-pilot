@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use russh::client::{self, Handle};
+use russh::keys::PublicKeyOrCertificate;
 use tokio::time::timeout;
 
 use crate::error::AppError;
@@ -38,10 +39,21 @@ impl client::Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh::keys::PublicKey,
+        server_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(self.verifier.check(server_public_key))
+        match server_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => Ok(self.verifier.check(key)),
+            // We advertise no host-certificate algorithm, so an honest server
+            // never sends one — and we hold no CA to judge it by. Refuse.
+            PublicKeyOrCertificate::Certificate(_) => {
+                tracing::warn!("server presented a host certificate that was not asked for");
+                Ok(false)
+            }
+        }
     }
+
+    // `check_server_key_rekey` keeps russh's default: a rekey must present the
+    // key accepted above, otherwise the connection closes.
 }
 
 /// Host-key verification for one connection attempt (spec 03 §23).
@@ -266,11 +278,11 @@ const PREFERRED_MAC: &[russh::mac::Name] = &[
 /// The `Preferred` algorithm set offered during KEX.
 ///
 /// `kex` and `compression` are inherited verbatim from `Preferred::DEFAULT`.
-/// This is deliberate and load-bearing: russh 0.62 advertises the ext-info /
+/// This is deliberate and load-bearing: russh advertises the ext-info /
 /// strict-kex signaling MARKERS only if they are present in `prefs.kex`, and it
 /// places/orders them there itself. Hand-rolling a bespoke kex list (as the
 /// russh-0.45 code did) would silently drop those markers and disable strict-kex
-/// signaling. russh 0.62 then also correctly EXCLUDES the markers from real KEX
+/// signaling. russh then also correctly EXCLUDES the markers from real KEX
 /// selection (negotiation.rs filters `KEX_EXTENSION_NAMES` before choosing),
 /// which is exactly the fix for the 0.45 bug where the marker could be selected
 /// as the KEX and blow up with `Error::UnknownAlgo`. So: let the library own the
@@ -279,6 +291,8 @@ fn preferred_algorithms() -> russh::Preferred {
     russh::Preferred {
         kex: russh::Preferred::DEFAULT.kex,
         key: Cow::Borrowed(PREFERRED_KEY),
+        // Host keys are pinned (spec 03 §23); certificates need a CA we don't have.
+        host_key_certificates: Cow::Borrowed(&[]),
         cipher: Cow::Borrowed(PREFERRED_CIPHER),
         mac: Cow::Borrowed(PREFERRED_MAC),
         // Keep russh's default compression (feature-gated zlib handling).
@@ -290,12 +304,12 @@ fn preferred_algorithms() -> russh::Preferred {
 /// normalization (spec 03 §2): interval `0 → 10s`, max `0 → 3`, and the
 /// comprehensive algorithm-negotiation set ([`preferred_algorithms`]).
 pub fn build_config(cfg: &ForwardConfig) -> client::Config {
-    client::Config {
-        keepalive_interval: Some(Duration::from_secs(cfg.effective_keepalive_interval_sec())),
-        keepalive_max: cfg.effective_keepalive_max(),
-        preferred: preferred_algorithms(),
-        ..Default::default()
-    }
+    // `client::Config` is non-exhaustive: start from the defaults and assign.
+    let mut config = client::Config::default();
+    config.keepalive_interval = Some(Duration::from_secs(cfg.effective_keepalive_interval_sec()));
+    config.keepalive_max = cfg.effective_keepalive_max();
+    config.preferred = preferred_algorithms();
+    config
 }
 
 /// SSH-connect with a 15s timeout (spec 03 §1 step 2), verifying the server's
