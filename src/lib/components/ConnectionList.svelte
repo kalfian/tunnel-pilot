@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { directionKeywords } from "../ui/format";
   import type {
     ForwardConfig,
     ForwardStatus,
@@ -98,7 +99,7 @@
     const q = filterQuery.trim().toLowerCase();
     if (q === "") return true;
     const hay =
-      `${f.name} ${f.sshHost} ${f.localBindAddress}:${f.localPort} ${f.remoteHost}:${f.remotePort} ${f.tags.join(" ")}`.toLowerCase();
+      `${f.name} ${f.sshHost} ${f.localBindAddress}:${f.localPort} ${f.remoteHost}:${f.remotePort} ${f.tags.join(" ")} ${directionKeywords(f)}`.toLowerCase();
     return hay.includes(q);
   }
 

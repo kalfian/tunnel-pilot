@@ -14,18 +14,22 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use russh::ChannelOpenFailure;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use crate::ssh::client::Session;
+use crate::cli::protocol::host_port;
+use crate::ssh::client::{RemoteConn, Session};
 use crate::ssh::stats::StatsInner;
 use crate::state::models::ForwardConfig;
 
 /// direct-tcpip channel-open timeout (spec 03 §1).
 const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+/// Time to reach a reverse tunnel's local target (spec 03 §25).
+const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Consecutive forward failures that trigger a dead-channel teardown (spec 03 §1).
 pub const MAX_FORWARD_FAILURES: usize = 3;
 
@@ -137,6 +141,46 @@ pub fn spawn_forward_conn(
         let _guard = ActiveConnGuard::new(stats.clone());
         let stream = channel.into_stream(); // AsyncRead + AsyncWrite
         pipe_bidirectional(local, stream, &stats, &attempt_cancel).await;
+    });
+}
+
+/// Spawn the task for one connection that arrived on a reverse tunnel's server
+/// port (spec 03 §25): reach the local target first, then accept the channel,
+/// so the remote client sees a refusal when nothing listens here.
+///
+/// An unreachable target says nothing about the SSH session, so unlike a failed
+/// `direct-tcpip` open it never counts towards the dead-channel teardown.
+pub fn spawn_remote_conn(
+    conn: RemoteConn,
+    cfg: Arc<ForwardConfig>,
+    stats: Arc<StatsInner>,
+    attempt_cancel: CancellationToken,
+) {
+    tokio::spawn(async move {
+        let RemoteConn { channel, reply } = conn;
+        let target = (cfg.local_bind_address.as_str(), cfg.local_port);
+        let connect = timeout(LOCAL_CONNECT_TIMEOUT, TcpStream::connect(target));
+        let local = match attempt_cancel.run_until_cancelled(connect).await {
+            None => return, // tearing down; dropping `reply` refuses the channel
+            Some(Ok(Ok(sock))) => sock,
+            Some(failed) => {
+                let reason = match failed {
+                    Ok(Err(e)) => e.to_string(),
+                    _ => "timed out (10s)".to_string(),
+                };
+                tracing::warn!(
+                    tunnel = %cfg.id,
+                    target = %host_port(&cfg.local_bind_address, cfg.local_port),
+                    error = %reason,
+                    "reverse tunnel: local target unreachable"
+                );
+                reply.reject(ChannelOpenFailure::ConnectFailed).await;
+                return;
+            }
+        };
+        reply.accept().await;
+        let _guard = ActiveConnGuard::new(stats.clone());
+        pipe_bidirectional(local, channel.into_stream(), &stats, &attempt_cancel).await;
     });
 }
 

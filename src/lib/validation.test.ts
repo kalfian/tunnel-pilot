@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isLoopbackAddress,
   PORT_MAX,
   PORT_MIN,
   checkUsernameVariables,
@@ -22,6 +23,7 @@ function validForm(over: Partial<ForwardFormValues> = {}): ForwardFormValues {
     sshHost: "bastion.example.com",
     sshPort: 22,
     sshUsername: "deploy",
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 8080,
     remoteHost: "localhost",
@@ -190,6 +192,7 @@ function fwd(over: Partial<ForwardConfig>): ForwardConfig {
     sshUsername: "deploy",
     identityFilePath: null,
     hasStoredPassword: false,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 5432,
     remoteHost: "db",
@@ -383,4 +386,55 @@ describe("validateVariableForm", () => {
       ).secret,
     ).toMatch(/password of DB/);
   });
+});
+
+describe("validateForwardForm — direction", () => {
+  const broken = {
+    localBindAddress: " ",
+    localPort: 0,
+    remoteHost: "",
+    remotePort: 70000,
+  };
+
+  it("names the fields of a local tunnel", () => {
+    expect(validateForwardForm(validForm(broken))).toEqual({
+      localBindAddress: "Local bind address is required.",
+      localPort: "Local port must be between 1 and 65535.",
+      remoteHost: "Remote host is required.",
+      remotePort: "Remote port must be between 1 and 65535.",
+    });
+  });
+
+  it("names the fields of a reverse tunnel by their role", () => {
+    expect(
+      validateForwardForm(validForm({ ...broken, direction: "remote" })),
+    ).toEqual({
+      localBindAddress: "Target host is required.",
+      localPort: "Target port must be between 1 and 65535.",
+      remoteHost: "Server bind address is required.",
+      remotePort: "Server port must be between 1 and 65535.",
+    });
+  });
+
+  it("does not let a reverse tunnel ask the server to pick a port", () => {
+    const errors = validateForwardForm(
+      validForm({ direction: "remote", remotePort: 0 }),
+    );
+    expect(errors.remotePort).toBeDefined();
+  });
+});
+
+describe("isLoopbackAddress", () => {
+  it.each([
+    "localhost",
+    " LOCALHOST ",
+    "127.0.0.1",
+    "127.1.2.3",
+    "::1",
+    "[::1]",
+  ])("%s stays on the machine", (a) => expect(isLoopbackAddress(a)).toBe(true));
+  it.each(["", "*", "0.0.0.0", "::", "10.0.0.1", "127.example.com"])(
+    "%s does not",
+    (a) => expect(isLoopbackAddress(a)).toBe(false),
+  );
 });

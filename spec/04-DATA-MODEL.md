@@ -58,6 +58,7 @@ file takes precedence** (matches v1).
 export interface ForwardConfig {
   id: string;
   name: string;
+  direction: "local" | "remote";   // which side listens (03 §25)
   sshHost: string;
   sshPort: number;                 // u16
   sshUsername: string;
@@ -90,6 +91,11 @@ export interface HostKeyMismatch {
 }
 ```
 
+`direction` is `#[serde(default)]` = `"local"`, so configs, backups and socket messages from
+before v2.6 keep their meaning. `local*` fields are always this machine and `remote*` always
+the server's side: with `"remote"`, the server listens on `remoteHost:remotePort` and
+connections are delivered to `localBindAddress:localPort`.
+
 `hostKey` is `#[serde(default)]` (older files and backups load with `null` and pin on the
 next connection). It is never part of `ForwardInput`: only the engine (first use), the
 `trust_host_key` / `forget_host_key` commands, and an edit of `sshHost`/`sshPort` (which
@@ -101,6 +107,7 @@ clears it) change it. Backups carry it (it is public), so a restored forward kee
 #[serde(rename_all = "camelCase")]
 pub struct ForwardInput {
     pub name: String,
+    pub direction: ForwardDirection,   // #[serde(default)] = Local
     pub ssh_host: String,
     pub ssh_port: u16,
     pub ssh_username: String,

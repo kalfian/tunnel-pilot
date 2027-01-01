@@ -37,6 +37,7 @@ function mk(id: string, name: string): ForwardConfig {
     sshUsername: "deploy",
     identityFilePath: null,
     hasStoredPassword: true,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: id === "pg" ? 5432 : 6379,
     remoteHost: "10.0.4.12",
@@ -118,5 +119,41 @@ describe("CommandPalette", () => {
     await fireEvent.keyDown(input(), { key: "Escape" });
     // Back to the main list rather than closing the palette (and the dialog).
     expect(input().placeholder).toMatch(/search tunnels/i);
+  });
+});
+
+describe("CommandPalette — reverse tunnels (spec 03 §25)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    paletteQuery.set("");
+    groups.set([]);
+    forwards.set([
+      mk("pg", "Postgres"),
+      {
+        ...mk("wh", "Webhook"),
+        direction: "remote",
+        localPort: 3000,
+        remoteHost: "localhost",
+        remotePort: 8080,
+      },
+    ]);
+    statusById.set({});
+  });
+
+  it.each(["reverse", "remote"])("finds them by “%s”", async (query) => {
+    render(CommandPalette);
+    await fireEvent.input(input(), { target: { value: query } });
+    expect(
+      screen.getByRole("option", { name: /webhook.*reverse tunnel/i }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Postgres")).toBeNull();
+  });
+
+  it("shows the route listener first, with a marker", () => {
+    render(CommandPalette);
+    expect(screen.getAllByText("Reverse")).toHaveLength(1);
+    expect(
+      screen.getByText("localhost:8080 → 127.0.0.1:3000"),
+    ).toBeInTheDocument();
   });
 });

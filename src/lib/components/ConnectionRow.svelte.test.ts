@@ -32,6 +32,7 @@ const FORWARD: ForwardConfig = {
   sshUsername: "deploy",
   identityFilePath: null,
   hasStoredPassword: false,
+  direction: "local",
   localBindAddress: "127.0.0.1",
   localPort: 5432,
   remoteHost: "10.0.4.12",
@@ -251,5 +252,54 @@ describe("ConnectionRow — variable changed (spec 03 §24)", () => {
     unmount();
     renderStale("disconnected");
     expect(screen.queryByText(/reconnect to apply/i)).toBeNull();
+  });
+});
+
+describe("ConnectionRow — reverse tunnel (spec 03 §25)", () => {
+  function renderWith(forward: ForwardConfig, status: ForwardStatus) {
+    return render(ConnectionRow, {
+      props: {
+        forward,
+        status,
+        stats: STATS,
+        lastError: null,
+        selected: false,
+        onSelect: vi.fn(),
+        onEdit: vi.fn(),
+        onDelete: vi.fn(),
+        onViewLog: vi.fn(),
+      },
+    });
+  }
+  const REVERSE: ForwardConfig = {
+    ...FORWARD,
+    name: "Webhook",
+    direction: "remote",
+    localPort: 3000,
+    remoteHost: "localhost",
+    remotePort: 8080,
+  };
+
+  it.each<ForwardStatus>(["disconnected", "connected", "error"])(
+    "marks it and reads server → here while %s",
+    (status) => {
+      renderWith(REVERSE, status);
+      expect(screen.getByText("Reverse")).toBeInTheDocument();
+      expect(
+        screen.getByText("localhost:8080 → 127.0.0.1:3000"),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("row-body")).toHaveAccessibleName(
+        /webhook.*reverse tunnel: the ssh server listens on localhost:8080 and delivers to 127\.0\.0\.1:3000/i,
+      );
+    },
+  );
+
+  it("leaves a local tunnel unmarked", () => {
+    renderWith(FORWARD, "disconnected");
+    expect(screen.queryByText(/reverse/i)).toBeNull();
+    expect(screen.getByText("127.0.0.1:5432 → 10.0.4.12:5432")).toHaveAttribute(
+      "title",
+      "127.0.0.1:5432 → 10.0.4.12:5432",
+    );
   });
 });

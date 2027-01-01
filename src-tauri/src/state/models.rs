@@ -46,7 +46,20 @@ pub struct HostKeyMismatch {
     pub source: HostKeySource,
 }
 
-/// SSH local-forward configuration (spec 04 §1).
+/// Which side listens (spec 03 §25). `local_*` always means this machine and
+/// `remote_*` the SSH server's side, whatever the direction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForwardDirection {
+    /// `ssh -L`: listen here, deliver to `remote_host:remote_port`.
+    #[default]
+    Local,
+    /// `ssh -R`: the server listens on `remote_host:remote_port`, deliver to
+    /// `local_bind_address:local_port` as reached from this machine.
+    Remote,
+}
+
+/// SSH port-forward configuration (spec 04 §1).
 ///
 /// The plaintext password is NOT part of this model — secrets live in the
 /// keychain/fallback store (spec 03 §9). `#[serde(default)]` on the v2-only and
@@ -56,6 +69,9 @@ pub struct HostKeyMismatch {
 pub struct ForwardConfig {
     pub id: String,
     pub name: String,
+    /// Absent in configs and backups written before reverse tunnels existed.
+    #[serde(default)]
+    pub direction: ForwardDirection,
     pub ssh_host: String,
     #[serde(default = "default_ssh_port")]
     pub ssh_port: u16,
@@ -86,6 +102,26 @@ pub struct ForwardConfig {
     /// instead of a password of its own. A name, never a value.
     #[serde(default)]
     pub password_variable: Option<String>,
+}
+
+impl ForwardConfig {
+    /// Whether two forwards want the same listening socket, so only one of
+    /// them can be connected at a time (spec 03 §1, §25).
+    pub fn same_listener(&self, other: &Self) -> bool {
+        match (self.direction, other.direction) {
+            (ForwardDirection::Local, ForwardDirection::Local) => {
+                self.local_bind_address == other.local_bind_address
+                    && self.local_port == other.local_port
+            }
+            (ForwardDirection::Remote, ForwardDirection::Remote) => {
+                self.ssh_host.eq_ignore_ascii_case(&other.ssh_host)
+                    && self.ssh_port == other.ssh_port
+                    && self.remote_host == other.remote_host
+                    && self.remote_port == other.remote_port
+            }
+            _ => false,
+        }
+    }
 }
 
 fn default_ssh_port() -> u16 {
@@ -170,6 +206,8 @@ pub struct GroupInput {
 #[serde(rename_all = "camelCase")]
 pub struct ForwardInput {
     pub name: String,
+    #[serde(default)]
+    pub direction: ForwardDirection,
     pub ssh_host: String,
     pub ssh_port: u16,
     pub ssh_username: String,

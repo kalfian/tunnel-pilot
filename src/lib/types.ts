@@ -34,9 +34,20 @@ export interface HostKeyMismatch {
   source: HostKeySource;
 }
 
+/**
+ * Which side listens (spec 03 §25). `local*` is always this machine and
+ * `remote*` always the SSH server's side, whatever the direction:
+ *   - "local"  (`ssh -L`): listen on localBindAddress:localPort here, deliver
+ *     to remoteHost:remotePort as seen from the server.
+ *   - "remote" (`ssh -R`): the server listens on remoteHost:remotePort, and
+ *     connections are delivered to localBindAddress:localPort as seen from here.
+ */
+export type ForwardDirection = "local" | "remote";
+
 export interface ForwardConfig {
   id: string;
   name: string;
+  direction: ForwardDirection;
   sshHost: string;
   sshPort: number; // u16
   sshUsername: string;

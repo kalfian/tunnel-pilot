@@ -26,6 +26,7 @@ function makeForward(id: string, name = id): ForwardConfig {
     sshUsername: "user",
     identityFilePath: null,
     hasStoredPassword: false,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 8080,
     remoteHost: "localhost",

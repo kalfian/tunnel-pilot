@@ -1132,6 +1132,8 @@ ssh -N -L <bindPrefix><localPort>:<remoteHost>:<remotePort> -p <sshPort> [-i <id
   `[A-Za-z0-9@._+-:,/%=~]` — v1's double quotes for a space did not stop `$()`/backticks.
   A destination starting with `-` is preceded by `--` so `ssh` never reads it as an option.
   (POSIX shells; `cmd.exe` quoting is not attempted.)
+- A reverse tunnel (§25) uses `-R [<remoteHost>:]<remotePort>:<localBindAddress>:<localPort>`
+  instead of `-L`; the bind prefix is left out for `localhost`, IPv6 literals are bracketed.
 - Never include the password.
 
 ### Acceptance criteria
@@ -1233,7 +1235,9 @@ update / delete` the webview commands use. Server-side: `add` fills unspecified 
 the desktop form's defaults; both validate with the form's rules (`validation.ts`: required
 text, ports 1–65535) and reject a name another forward already uses (case-insensitive) —
 names are CLI targets, so they must stay unambiguous. A validation failure exits `2`.
-`--forward` uses `ssh -L` syntax (`*` = `0.0.0.0`, IPv6 literals bracketed). The client
+`--forward` uses `ssh -L` syntax (`*` = `0.0.0.0`, IPv6 literals bracketed);
+`--remote-forward` uses `ssh -R` syntax (§25). They exclude each other, and on `edit` either
+one sets the direction. The client
 expands `~` and makes `--identity` absolute before sending, because the owner (often a
 service with a different cwd) loads the key itself.
 
@@ -1742,3 +1746,61 @@ stays v1 — additive).
 - [ ] E2E (real OpenSSH): two forwards share `{{USER}}` + a secret variable and connect;
       rotating the server password + the variable → `needsReconnect`, `connect --force`
       connects with the new password; a missing value fails once with no retry loop.
+
+---
+
+<a id="reverse"></a>
+## 25. Reverse tunnels (`ssh -R`, both products)
+
+Requested in GitHub issue #5. A forward has a `direction` ([04 §1](04-DATA-MODEL.md)):
+`local` (`ssh -L`, §1) or `remote` (`ssh -R`).
+
+### Behavior
+1. **Fields.** `local*` is always this machine (for the server product: the machine running
+   the daemon), `remote*` always the SSH server's side. For `remote`, the server listens on
+   `remoteHost:remotePort` and each connection is delivered to
+   `localBindAddress:localPort`.
+2. **Connect.** No local listener is bound. After authentication (and first-use pinning) the
+   engine sends `tcpip-forward` (15 s) and the tunnel is `connected` only once the server
+   accepted it. A refusal (port in use, or `AllowTcpForwarding` off) is an ordinary failed
+   attempt: it is retried with backoff, because after a dropped connection the server may
+   hold the port until it notices the old session died.
+3. **Bind address.** Default `localhost`. `*` is sent as the empty string (every interface).
+   A blank address is refused, never sent: on the wire it would mean "every interface".
+   sshd ignores a non-loopback bind address unless `GatewayPorts` allows it, and does not
+   say so; the form explains this.
+4. **Port** 1–65535. Port 0 (server picks) is not supported.
+5. **Incoming channels.** Only `forwarded-tcpip` channels for the requested port are taken;
+   any other server-opened channel is refused, and a local forward refuses all of them. The
+   local target is dialled first (10 s) and the channel accepted only then, so the remote
+   client sees a refusal when nothing listens here. An unreachable target does NOT count
+   towards the dead-channel teardown (§1): the SSH session is fine.
+6. **Conflicts.** Two reverse tunnels with the same SSH host and port, bind address and
+   server port want one listener: connecting one disconnects the other, like two local
+   forwards on one local port. A local and a remote forward never conflict.
+7. Reconnect, wake probe, keep-alive, stats (`up` = from this machine), host-key pinning and
+   variables work as for local forwards.
+
+Surfaces: a direction choice in the forward form; CLI `add` / `edit`
+`--remote-forward, -R [bind:]serverPort:localHost:localPort`; a `TYPE` column in `list`
+(last, so older scripts keep their columns); `R:<port>` in the tray menu; `copy_ssh_command`
+(§17).
+
+### Security
+A reverse tunnel lets whoever can reach the server's port reach the chosen local target. The
+loopback default keeps that to users of the server; the form warns about wider binds. Over
+the web UI, an admin session can already open forwards; a reverse tunnel additionally lets it
+expose services reachable from the daemon's machine to an SSH server it can log in to.
+
+### Rust approach
+- `ssh/client.rs`: `ClientHandler` queues accepted channels on a bounded `mpsc` (it runs on
+  the session loop and must not block); `request_remote_listener` sends `tcpip-forward`.
+- `ssh/engine.rs`: `Inbound` is the accept loop's source, a `TcpListener` or that queue.
+- `ssh/forward.rs::spawn_remote_conn` dials the target and pipes.
+
+### Acceptance criteria
+- [x] Embedded-server tests: 3 MB round trip and counters; server port released on
+      disconnect; refusal reported; dead target keeps the tunnel up; a channel for another
+      port refused; listening again after a reconnect.
+- [x] Real OpenSSH: loopback and `*` binds, port in use, killed session recovers, a target
+      that speaks first.

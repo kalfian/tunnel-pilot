@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { directionKeywords } from "../ui/format";
   import type { ForwardConfig, TunnelGroup } from "../types";
   import {
     forwards,
@@ -99,7 +100,7 @@
     if ($activeTag !== null && !f.tags.includes($activeTag)) return false;
     if (q === "") return true;
     const hay =
-      `${f.name} ${f.sshHost} ${f.localBindAddress}:${f.localPort} ${f.remoteHost}:${f.remotePort} ${f.tags.join(" ")}`.toLowerCase();
+      `${f.name} ${f.sshHost} ${f.localBindAddress}:${f.localPort} ${f.remoteHost}:${f.remotePort} ${f.tags.join(" ")} ${directionKeywords(f)}`.toLowerCase();
     return hay.includes(q);
   }
 

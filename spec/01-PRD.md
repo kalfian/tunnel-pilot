@@ -90,7 +90,7 @@ Secondary drivers:
 - **Bandwidth sparkline** — per-tunnel bandwidth mini-chart in the row/detail (needs history sampling). Deferred (see also bandwidth graphs below).
 - Import from `~/.ssh/config` (parse Host blocks → forward templates).
 - SSH agent / `ssh-agent` auth.
-- Remote (`-R`) and dynamic (`-D` / SOCKS) forwarding.
+- Dynamic (`-D` / SOCKS) forwarding. (Remote `-R` shipped in v2.6, [03 §25](03-TECH-SPEC.md).)
 - Per-tunnel bandwidth graphs / history persistence.
 - OS code-signing + notarization (macOS Developer ID + notarize, Windows Authenticode) — **optional future enablement, not a planned milestone.** v2.0 ships without OS code-signing/notarization because the project is open-source and unfunded and signing certs cost money we don't have (Apple Developer ID ~$99/yr; Windows OV/EV cert ~$100s/yr). CI hooks are written but stubbed so a future maintainer (or if the project gets funded/donations) can turn signing on without restructuring. See [06 §4](06-MIGRATION-REPO.md).
 - Config sync across machines.
@@ -98,7 +98,7 @@ Secondary drivers:
 ## 4. Non-Goals (v2.0)
 
 - No `~/.ssh/config` import (moved to backlog).
-- No remote/dynamic forwarding — local (`-L`) only.
+- No remote/dynamic forwarding — local (`-L`) only. (Remote `-R` added in v2.6.)
 - No telemetry / analytics.
 - No cloud account or sync.
 - No mobile targets.

@@ -1,3 +1,5 @@
+import type { ForwardConfig } from "../types";
+
 /**
  * Pure formatters for technical/numeric values rendered in the mono stack
  * (spec 05 §4.3, design-tokens §4). Kept side-effect-free so they're unit
@@ -36,14 +38,36 @@ export function formatLatency(ms: number | null): string {
   return `${Math.round(ms)} ms`;
 }
 
-/** `local:port → remoteHost:port` for the card route line. */
-export function formatRoute(
-  localBindAddress: string,
-  localPort: number,
-  remoteHost: string,
-  remotePort: number,
-): string {
-  return `${localBindAddress}:${localPort} → ${remoteHost}:${remotePort}`;
+/** The fields that make up a tunnel's route. */
+export type Route = Pick<
+  ForwardConfig,
+  "direction" | "localBindAddress" | "localPort" | "remoteHost" | "remotePort"
+>;
+
+/**
+ * `listener → target`, whichever side listens: this machine for a local
+ * tunnel, the SSH server for a reverse one.
+ */
+export function formatRoute(r: Route): string {
+  if (r.direction === "remote") {
+    return `${formatHostPort(r.remoteHost, r.remotePort)} → ${formatHostPort(r.localBindAddress, r.localPort)}`;
+  }
+  return `${r.localBindAddress}:${r.localPort} → ${r.remoteHost}:${r.remotePort}`;
+}
+
+/** The port clients connect to, on whichever side listens. */
+export function listenPort(r: Route): number {
+  return r.direction === "remote" ? r.remotePort : r.localPort;
+}
+
+/** A reverse route in words, for tooltips and screen readers. */
+export function describeReverseRoute(r: Route): string {
+  return `Reverse tunnel: the SSH server listens on ${formatHostPort(r.remoteHost, r.remotePort)} and delivers to ${formatHostPort(r.localBindAddress, r.localPort)}`;
+}
+
+/** Extra words that find a reverse tunnel in the filter and the palette. */
+export function directionKeywords(r: Pick<ForwardConfig, "direction">): string {
+  return r.direction === "remote" ? "reverse remote" : "";
 }
 
 /** `host:port`, bracketing a bare IPv6 address (`[::1]:22`). */

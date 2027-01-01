@@ -43,6 +43,12 @@
   } from "../ipc";
   import { fuzzyRank } from "../fuzzy";
   import Icon from "./ui/Icon.svelte";
+  import {
+    describeReverseRoute,
+    directionKeywords,
+    formatRoute,
+  } from "../ui/format";
+  import ReverseBadge from "./ReverseBadge.svelte";
   import StatusDot from "./ui/StatusDot.svelte";
   import { APP_VERSION } from "../version";
 
@@ -123,14 +129,14 @@
     $forwards.map((f) => {
       const status = $statusById[f.id] ?? "disconnected";
       const on = isOn(status);
-      const route = `${f.localBindAddress}:${f.localPort} → ${f.remoteHost}:${f.remotePort}`;
+      const route = formatRoute(f);
       return {
         id: `tunnel:${f.id}`,
         title: f.name,
         subtitle: route,
         status,
         hint: on ? "Disconnect" : "Connect",
-        haystack: `${f.name} ${f.sshHost} ${route} ${f.tags.join(" ")}`,
+        haystack: `${f.name} ${f.sshHost} ${route} ${f.tags.join(" ")} ${directionKeywords(f)}`,
         forward: f,
         run: () =>
           on
@@ -610,7 +616,15 @@
               </span>
               <span class="text">
                 <span class="opt-title">{item.title}</span>
-                {#if item.subtitle}
+                {#if item.forward?.direction === "remote"}
+                  <ReverseBadge />
+                  <span class="opt-sub mono" aria-hidden="true"
+                    >{item.subtitle}</span
+                  >
+                  <span class="sr-only"
+                    >{describeReverseRoute(item.forward)}</span
+                  >
+                {:else if item.subtitle}
                   <span class="opt-sub mono">{item.subtitle}</span>
                 {/if}
               </span>
@@ -761,6 +775,7 @@
     color: var(--accent-text);
   }
   .text {
+    position: relative; /* contains the sr-only text */
     display: flex;
     align-items: baseline;
     gap: var(--sp-3);

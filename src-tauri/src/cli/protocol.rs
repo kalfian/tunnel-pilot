@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::state::models::{
-    ForwardConfig, ForwardRuntime, ForwardStatus, HostKeyMismatch, HostKeyPin, TunnelStats,
-    Variable,
+    ForwardConfig, ForwardDirection, ForwardRuntime, ForwardStatus, HostKeyMismatch, HostKeyPin,
+    TunnelStats, Variable,
 };
 
 /// Wire protocol version. Bumped only on a breaking schema change; the server
@@ -138,6 +138,8 @@ pub enum CliCommand {
 pub struct ForwardFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<ForwardDirection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +298,9 @@ pub struct VariableView {
 pub struct ForwardView {
     pub id: String,
     pub name: String,
+    /// Absent from an older app/daemon, which only knows local forwards.
+    #[serde(default)]
+    pub direction: ForwardDirection,
     pub local_bind_address: String,
     pub local_port: u16,
     pub remote_host: String,
@@ -331,6 +336,7 @@ impl ForwardView {
         Self {
             id: cfg.id.clone(),
             name: cfg.name.clone(),
+            direction: cfg.direction,
             local_bind_address: cfg.local_bind_address.clone(),
             local_port: cfg.local_port,
             remote_host: cfg.remote_host.clone(),
@@ -351,12 +357,14 @@ impl ForwardView {
         }
     }
 
-    /// `local_bind_address:local_port` — the address a user actually dials.
+    /// `local_bind_address:local_port` — the address a user dials (`-L`), or
+    /// the target connections are delivered to (`-R`).
     pub fn local_endpoint(&self) -> String {
         host_port(&self.local_bind_address, self.local_port)
     }
 
-    /// `remote_host:remote_port` as seen from the SSH host.
+    /// `remote_host:remote_port` as seen from the SSH host; for `-R`, where it
+    /// listens.
     pub fn remote_endpoint(&self) -> String {
         host_port(&self.remote_host, self.remote_port)
     }
@@ -378,6 +386,14 @@ pub fn host_port(host: &str, port: u16) -> String {
         format!("[{host}]:{port}")
     } else {
         format!("{host}:{port}")
+    }
+}
+
+/// What people call the direction (the JSON value of a reverse tunnel is `remote`).
+pub fn direction_label(direction: ForwardDirection) -> &'static str {
+    match direction {
+        ForwardDirection::Local => "local",
+        ForwardDirection::Remote => "reverse",
     }
 }
 
@@ -410,6 +426,7 @@ pub(crate) fn sample_config(id: &str, name: &str) -> ForwardConfig {
     ForwardConfig {
         id: id.to_string(),
         name: name.to_string(),
+        direction: Default::default(),
         ssh_host: "bastion.example.com".into(),
         ssh_port: 22,
         ssh_username: "deploy".into(),

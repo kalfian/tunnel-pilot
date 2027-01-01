@@ -17,13 +17,13 @@ use std::time::Duration;
 
 use crate::cli::args::{self, Command, Invocation};
 use crate::cli::protocol::{
-    status_label, BulkResult, CliCommand, CliData, CliRequest, CliResponse, ForwardView,
-    SaveChange, VariableChange, VariableView,
+    direction_label, status_label, BulkResult, CliCommand, CliData, CliRequest, CliResponse,
+    ForwardView, SaveChange, VariableChange, VariableView,
 };
 use crate::cli::shim::{self, CliShimStatus, ShimState};
 use crate::cli::SOCKET_ENV;
 use crate::error::AppError;
-use crate::state::models::{ForwardStatus, TunnelStats, Variable};
+use crate::state::models::{ForwardDirection, ForwardStatus, TunnelStats, Variable};
 
 /// Success.
 pub const EXIT_OK: i32 = 0;
@@ -494,13 +494,22 @@ pub fn render_saved(forward: &ForwardView, change: SaveChange) -> String {
     };
     let auth = auth_label(forward);
     format!(
-        "{verb} {}  ({})\n  local   {}\n  remote  {}\n  via     {}\n  auth    {auth}\n",
+        "{verb} {}  ({})\n  type    {}\n  local   {}\n  remote  {}\n  via     {}\n  auth    {auth}\n",
         forward.name,
         forward.id,
+        type_label(forward),
         forward.local_endpoint(),
         forward.remote_endpoint(),
         forward.ssh_endpoint(),
     )
+}
+
+/// Which side listens, for humans.
+fn type_label(forward: &ForwardView) -> &'static str {
+    match forward.direction {
+        ForwardDirection::Local => "local (-L), listens on this machine",
+        ForwardDirection::Remote => "reverse (-R), listens on the SSH server",
+    }
 }
 
 /// How a forward authenticates, for humans. Never a secret.
@@ -572,12 +581,14 @@ pub fn render_list(forwards: &[ForwardView]) -> String {
     if forwards.is_empty() {
         return "No forwards configured.\n".to_string();
     }
-    let mut rows: Vec<[String; 5]> = vec![[
+    let mut rows: Vec<[String; 6]> = vec![[
         "STATUS".into(),
         "NAME".into(),
         "LOCAL".into(),
         "REMOTE".into(),
         "ID".into(),
+        // After the older columns, so scripts that pick those keep working.
+        "TYPE".into(),
     ]];
     let mut trailers: Vec<String> = vec![String::new()];
     for f in forwards {
@@ -587,6 +598,7 @@ pub fn render_list(forwards: &[ForwardView]) -> String {
             f.local_endpoint(),
             f.remote_endpoint(),
             f.id.clone(),
+            direction_label(f.direction).to_string(),
         ]);
         trailers.push(match (&f.last_error, f.status) {
             (Some(e), ForwardStatus::Error) => e.clone(),
@@ -594,7 +606,7 @@ pub fn render_list(forwards: &[ForwardView]) -> String {
         });
     }
 
-    let mut widths = [0usize; 5];
+    let mut widths = [0usize; 6];
     for row in &rows {
         for (i, cell) in row.iter().enumerate() {
             widths[i] = widths[i].max(cell.chars().count());
@@ -623,6 +635,7 @@ pub fn render_status(forward: &ForwardView, stats: &TunnelStats) -> String {
     field("name", forward.name.clone());
     field("id", forward.id.clone());
     field("status", status_label(forward.status).to_string());
+    field("type", type_label(forward).to_string());
     field("local", forward.local_endpoint());
     field("remote", forward.remote_endpoint());
     field("ssh", forward.ssh_endpoint());

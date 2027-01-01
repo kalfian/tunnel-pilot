@@ -749,6 +749,7 @@ mod tests {
     fn forward(username: &str, password_variable: Option<&str>) -> ForwardInput {
         ForwardInput {
             name: "db".into(),
+            direction: Default::default(),
             ssh_host: "bastion".into(),
             ssh_port: 22,
             ssh_username: username.into(),

@@ -20,7 +20,7 @@
  * save or dial time. Lookups are exact-case, like the backend's.
  */
 
-import type { ForwardConfig, Variable } from "./types";
+import type { ForwardConfig, ForwardDirection, Variable } from "./types";
 
 /** Fields the form can surface an error against. */
 export type ForwardFormField =
@@ -42,6 +42,7 @@ export interface ForwardFormValues {
   sshHost: string;
   sshPort: number;
   sshUsername: string;
+  direction: ForwardDirection;
   localBindAddress: string;
   localPort: number;
   remoteHost: string;
@@ -73,6 +74,37 @@ export function isValidPort(port: number): boolean {
   return Number.isInteger(port) && port >= PORT_MIN && port <= PORT_MAX;
 }
 
+/**
+ * Words for the four endpoint fields per direction. The listener binds an
+ * address and a port; the target is a host and a port. `local*` is this
+ * machine's side and `remote*` the server's side either way.
+ */
+export const ENDPOINT_LABELS = {
+  local: {
+    localBindAddress: "Local bind address",
+    localPort: "Local port",
+    remoteHost: "Remote host",
+    remotePort: "Remote port",
+  },
+  remote: {
+    localBindAddress: "Target host",
+    localPort: "Target port",
+    remoteHost: "Server bind address",
+    remotePort: "Server port",
+  },
+} as const satisfies Record<ForwardDirection, Record<string, string>>;
+
+/** Whether a bind address is reachable only from the machine it is bound on. */
+export function isLoopbackAddress(address: string): boolean {
+  const a = address.trim().toLowerCase();
+  return (
+    a === "localhost" ||
+    a === "::1" ||
+    a === "[::1]" ||
+    /^127(\.\d{1,3}){3}$/.test(a)
+  );
+}
+
 function isBlank(value: string): boolean {
   return value.trim().length === 0;
 }
@@ -83,6 +115,7 @@ function isBlank(value: string): boolean {
  */
 export function validateForwardForm(values: ForwardFormValues): FieldErrors {
   const errors: FieldErrors = {};
+  const labels = ENDPOINT_LABELS[values.direction];
 
   if (isBlank(values.name)) {
     errors.name = "Name is required.";
@@ -100,20 +133,20 @@ export function validateForwardForm(values: ForwardFormValues): FieldErrors {
     if (usernameError) errors.sshUsername = usernameError;
   }
   if (isBlank(values.localBindAddress)) {
-    errors.localBindAddress = "Local bind address is required.";
+    errors.localBindAddress = `${labels.localBindAddress} is required.`;
   }
   if (isBlank(values.remoteHost)) {
-    errors.remoteHost = "Remote host is required.";
+    errors.remoteHost = `${labels.remoteHost} is required.`;
   }
 
   if (!isValidPort(values.sshPort)) {
     errors.sshPort = `SSH port must be between ${PORT_MIN} and ${PORT_MAX}.`;
   }
   if (!isValidPort(values.localPort)) {
-    errors.localPort = `Local port must be between ${PORT_MIN} and ${PORT_MAX}.`;
+    errors.localPort = `${labels.localPort} must be between ${PORT_MIN} and ${PORT_MAX}.`;
   }
   if (!isValidPort(values.remotePort)) {
-    errors.remotePort = `Remote port must be between ${PORT_MIN} and ${PORT_MAX}.`;
+    errors.remotePort = `${labels.remotePort} must be between ${PORT_MIN} and ${PORT_MAX}.`;
   }
 
   if (

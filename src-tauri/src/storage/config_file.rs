@@ -251,6 +251,7 @@ mod tests {
         ForwardConfig {
             id: id.to_string(),
             name: format!("fwd-{id}"),
+            direction: Default::default(),
             ssh_host: "bastion.example.com".into(),
             ssh_port: 22,
             ssh_username: "deploy".into(),

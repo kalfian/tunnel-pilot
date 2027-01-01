@@ -111,6 +111,7 @@ describe("ForwardForm — web mode", () => {
       sshUsername: "deploy",
       identityFilePath: null,
       hasStoredPassword: false,
+      direction: "local",
       localBindAddress: "127.0.0.1",
       localPort: 5432,
       remoteHost: "10.0.4.12",
@@ -168,5 +169,21 @@ describe("ForwardForm — web mode", () => {
     expect(
       screen.getByLabelText(/confirm DB_PASS for this server/i),
     ).toHaveValue("");
+  });
+});
+
+describe("ForwardForm — direction on the web", () => {
+  it("never calls the daemon's machine “this machine”", async () => {
+    render(ForwardForm, { props: { mode: "add", onClose: vi.fn() } });
+    expect(
+      screen.getByText(
+        /machine running Tunnel Pilot listens, not this computer/i,
+      ),
+    ).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole("radio", { name: /reverse/i }));
+    expect(
+      screen.getByText(/machine running Tunnel Pilot can reach, not this/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/this machine/i)).toBeNull();
   });
 });

@@ -16,7 +16,7 @@
 //! error**, and **retry hammering the live supervisor never loses a wakeup**
 //! (F29).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -82,10 +82,60 @@ struct TestServerHandler {
     /// `channel_open_session`) — simulates a WEDGED session where the probe
     /// hangs to its timeout while TCP/keepalive stay alive (drives the F32 test).
     hang_session_channel: Arc<AtomicBool>,
+    /// Added to the port a reverse-tunnel channel claims to come from; non-zero
+    /// is a server opening channels for a port nobody asked for.
+    remote_port_offset: Arc<AtomicU32>,
+    /// Dropped with the handler, i.e. when the session ends.
+    alive: Arc<()>,
 }
 
 impl russh::server::Handler for TestServerHandler {
     type Error = russh::Error;
+
+    /// `ssh -R`: listen on 127.0.0.1:`port` and forward what arrives, until the
+    /// session ends. A taken port is refused, as sshd does.
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut russh::server::Session,
+    ) -> Result<bool, Self::Error> {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", *port as u16)).await else {
+            return Ok(false);
+        };
+        let (address, port, handle) = (address.to_string(), *port, session.handle());
+        let offset = self.remote_port_offset.clone();
+        let alive = Arc::downgrade(&self.alive);
+        tokio::spawn(async move {
+            loop {
+                let (mut tcp, peer) = tokio::select! {
+                    res = listener.accept() => match res { Ok(p) => p, Err(_) => break },
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                        if alive.strong_count() == 0 { break }
+                        continue;
+                    }
+                };
+                let (address, handle) = (address.clone(), handle.clone());
+                let port = port + offset.load(Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let opened = handle
+                        .channel_open_forwarded_tcpip(
+                            address,
+                            port,
+                            peer.ip().to_string(),
+                            u32::from(peer.port()),
+                        )
+                        .await;
+                    // A refused channel drops `tcp`: the remote client sees EOF.
+                    if let Ok(channel) = opened {
+                        let mut stream = channel.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;
+                    }
+                });
+            }
+        });
+        Ok(true)
+    }
 
     async fn auth_password(
         &mut self,
@@ -144,6 +194,7 @@ struct TestSsh {
     port: u16,
     reject: Arc<AtomicBool>,
     hang: Arc<AtomicBool>,
+    remote_port_offset: Arc<AtomicU32>,
     accept_cancel: CancellationToken,
     handles: Arc<Mutex<Vec<russh::server::Handle>>>,
 }
@@ -203,12 +254,14 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
     let port = listener.local_addr().unwrap().port();
     let reject = Arc::new(AtomicBool::new(opts.reject_channels));
     let hang = Arc::new(AtomicBool::new(opts.hang_session_channel));
+    let remote_port_offset = Arc::new(AtomicU32::new(0));
     let accept_cancel = CancellationToken::new();
     let handles: Arc<Mutex<Vec<russh::server::Handle>>> = Arc::new(Mutex::new(Vec::new()));
 
     let cfg = config.clone();
     let reject_c = reject.clone();
     let hang_c = hang.clone();
+    let offset_c = remote_port_offset.clone();
     let cancel_c = accept_cancel.clone();
     let handles_c = handles.clone();
     tokio::spawn(async move {
@@ -221,6 +274,8 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
                     let handler = TestServerHandler {
                         reject_channels: reject_c.clone(),
                         hang_session_channel: hang_c.clone(),
+                        remote_port_offset: offset_c.clone(),
+                        alive: Arc::new(()),
                     };
                     let handles_inner = handles_c.clone();
                     tokio::spawn(async move {
@@ -238,6 +293,7 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
         port,
         reject,
         hang,
+        remote_port_offset,
         accept_cancel,
         handles,
     }
@@ -325,6 +381,7 @@ fn base_config(id: &str, local_port: u16, ssh_port: u16, remote_port: u16) -> Fo
     ForwardConfig {
         id: id.to_string(),
         name: id.to_string(),
+        direction: Default::default(),
         ssh_host: "127.0.0.1".to_string(),
         ssh_port,
         ssh_username: "tester".to_string(),
@@ -1372,4 +1429,203 @@ async fn host_key_is_pinned_refused_when_changed_and_trustable() {
     assert!(forgotten.host_key.is_none());
 
     impostor.kill().await;
+}
+
+// ----------------------------------------------------------------------------
+// Reverse tunnels (`ssh -R`, spec 03 §25)
+// ----------------------------------------------------------------------------
+
+/// A reverse tunnel: the server listens on `server_port`, connections are
+/// delivered to 127.0.0.1:`target_port` here.
+fn remote_config(id: &str, server_port: u16, ssh_port: u16, target_port: u16) -> ForwardConfig {
+    ForwardConfig {
+        direction: crate::state::models::ForwardDirection::Remote,
+        remote_host: "localhost".into(),
+        ..base_config(id, target_port, ssh_port, server_port)
+    }
+}
+
+async fn start_tunnel(state: &Arc<AppState>, cfg: ForwardConfig) {
+    let id = cfg.id.clone();
+    state.upsert_config(cfg);
+    state.set_password(&id, "pw".into());
+    engine::connect_forward(state, &id).await.unwrap();
+}
+
+async fn connected(state: &Arc<AppState>, id: &str) -> bool {
+    use crate::state::models::ForwardStatus;
+    wait_status(state, id, ForwardStatus::Connected, Duration::from_secs(10)).await
+}
+
+/// Send `payload` to the server-side port and read the echo back; `None` when
+/// the connection was closed instead.
+async fn echo_via(port: u16, payload: &[u8]) -> Option<Vec<u8>> {
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    client.write_all(payload).await.ok()?;
+    let mut buf = vec![0u8; payload.len()];
+    tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut buf))
+        .await
+        .expect("an answer or a close, not a hang")
+        .ok()?;
+    Some(buf)
+}
+
+#[tokio::test]
+async fn remote_forward_end_to_end_and_release() {
+    let echo = start_echo_target().await;
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let server_port = free_port().await;
+    let state = make_state(false, 0);
+    start_tunnel(
+        &state,
+        remote_config("rev", server_port, ssh.port, echo.port),
+    )
+    .await;
+    assert!(connected(&state, "rev").await, "reverse tunnel connects");
+
+    // More than one receive window (2 MiB), so flow control is exercised too.
+    let payload: Vec<u8> = (0..3_000_000u32).map(|i| i as u8).collect();
+    let (mut rx, mut tx) = TcpStream::connect(("127.0.0.1", server_port))
+        .await
+        .unwrap()
+        .into_split();
+    let sent = payload.clone();
+    let writer = tokio::spawn(async move {
+        tx.write_all(&sent).await.unwrap();
+        tx
+    });
+    let mut back = vec![0u8; payload.len()];
+    tokio::time::timeout(Duration::from_secs(20), rx.read_exact(&mut back))
+        .await
+        .expect("no stall")
+        .unwrap();
+    assert!(back == payload, "echo round-trip");
+    let _tx = writer.await.unwrap();
+
+    let stats = state.registry.runtime("rev").unwrap().stats;
+    assert!(stats.total_bytes_down >= payload.len() as u64, "bytes down");
+    assert!(stats.total_bytes_up >= payload.len() as u64, "bytes up");
+    assert_eq!(stats.active_connections, 1);
+
+    engine::disconnect_forward(&state, "rev", true)
+        .await
+        .unwrap();
+    for _ in 0..40 {
+        if TcpListener::bind(("127.0.0.1", server_port)).await.is_ok() {
+            ssh.kill().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the server still listens after disconnect");
+}
+
+#[tokio::test]
+async fn remote_forward_refused_by_server_reports_why() {
+    use crate::state::models::ForwardStatus;
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_port = taken.local_addr().unwrap().port();
+    let state = make_state(false, 0);
+    start_tunnel(&state, remote_config("rev", server_port, ssh.port, 1)).await;
+    assert!(wait_status(&state, "rev", ForwardStatus::Error, Duration::from_secs(10)).await);
+    let error = state.registry.runtime("rev").unwrap().last_error.unwrap();
+    assert!(
+        error.contains(&format!("refused to listen on localhost:{server_port}")),
+        "{error}"
+    );
+    engine::disconnect_forward(&state, "rev", true)
+        .await
+        .unwrap();
+    ssh.kill().await;
+}
+
+#[tokio::test]
+async fn remote_forward_survives_a_dead_local_target() {
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let (server_port, target) = (free_port().await, free_port().await);
+    let state = make_state(false, 0);
+    start_tunnel(&state, remote_config("rev", server_port, ssh.port, target)).await;
+    assert!(connected(&state, "rev").await);
+
+    // More refusals than the dead-channel limit of `-L` (3): still connected.
+    for _ in 0..5 {
+        assert_eq!(echo_via(server_port, b"x").await, None);
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(connected(&state, "rev").await);
+    assert_eq!(
+        state
+            .registry
+            .runtime("rev")
+            .unwrap()
+            .stats
+            .active_connections,
+        0
+    );
+    engine::disconnect_forward(&state, "rev", true)
+        .await
+        .unwrap();
+    ssh.kill().await;
+}
+
+#[tokio::test]
+async fn forwarded_channel_for_another_port_is_refused() {
+    let echo = start_echo_target().await;
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let server_port = free_port().await;
+    let state = make_state(false, 0);
+    start_tunnel(
+        &state,
+        remote_config("rev", server_port, ssh.port, echo.port),
+    )
+    .await;
+    assert!(connected(&state, "rev").await);
+
+    ssh.remote_port_offset.store(1, Ordering::SeqCst);
+    assert_eq!(echo_via(server_port, b"x").await, None, "wrong port");
+    ssh.remote_port_offset.store(0, Ordering::SeqCst);
+    assert_eq!(
+        echo_via(server_port, b"x").await.as_deref(),
+        Some(&b"x"[..])
+    );
+    engine::disconnect_forward(&state, "rev", true)
+        .await
+        .unwrap();
+    ssh.kill().await;
+}
+
+#[tokio::test]
+async fn remote_forward_listens_again_after_reconnect() {
+    let echo = start_echo_target().await;
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let server_port = free_port().await;
+    let state = make_state(true, 10);
+    start_tunnel(
+        &state,
+        remote_config("rev", server_port, ssh.port, echo.port),
+    )
+    .await;
+    assert!(connected(&state, "rev").await);
+
+    let fixed_port = Some(ssh.port);
+    ssh.kill().await;
+    let ssh = start_ssh_server(StartOpts {
+        fixed_port,
+        ..Default::default()
+    })
+    .await;
+    let mut back = None;
+    for _ in 0..150 {
+        back = echo_via(server_port, b"again").await;
+        if back.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(back.as_deref(), Some(&b"again"[..]));
+    engine::disconnect_forward(&state, "rev", true)
+        .await
+        .unwrap();
+    ssh.kill().await;
 }

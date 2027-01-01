@@ -31,7 +31,7 @@ use tokio::sync::Notify;
 
 use super::animation::ConnectingAnimator;
 use crate::events;
-use crate::state::models::{ForwardStatus, TunnelGroup, UpdateStatus};
+use crate::state::models::{ForwardDirection, ForwardStatus, TunnelGroup, UpdateStatus};
 use crate::state::AppState;
 use crate::updater::UpdaterState;
 
@@ -67,8 +67,10 @@ const TUNNEL_PREFIX: &str = "t";
 pub struct TunnelState {
     pub id: String,
     pub name: String,
-    /// Local bind port, shown right of the name (e.g. `Qismo Prod   :5431`).
+    /// Listening port, shown right of the name (e.g. `Qismo Prod   :5431`).
     pub port: u16,
+    /// A reverse tunnel's port is on the SSH server: shown as `R:8080`.
+    pub direction: ForwardDirection,
     pub status: ForwardStatus,
     /// The group this tunnel belongs to (`None` = ungrouped). Drives the
     /// Herd/Tailscale-style section headers in the tray menu.
@@ -89,6 +91,7 @@ pub struct TunnelMenuRow {
     pub id: String,
     pub name: String,
     pub port: u16,
+    pub direction: ForwardDirection,
     pub status: ForwardStatus,
     /// The group this row belongs to (`None` = ungrouped), used to bucket rows
     /// into [`MenuSection`]s.
@@ -196,6 +199,7 @@ pub fn build_menu_model(
             id: t.id.clone(),
             name: t.name.clone(),
             port: t.port,
+            direction: t.direction,
             status: t.status,
             group_id: t.group_id.clone(),
             actions: actions_for(t.status),
@@ -314,11 +318,15 @@ fn status_label(status: ForwardStatus) -> &'static str {
     }
 }
 
-/// The label for a per-tunnel row: name with the local port appended, Herd-style
-/// (`Qismo Prod   :5431`). A transient `disconnecting` row also carries its
+/// The label for a per-tunnel row: name with the listening port appended,
+/// Herd-style (`Qismo Prod   :5431`; a reverse tunnel `Webhook   R:8080`). A transient `disconnecting` row also carries its
 /// state so the disabled row reads clearly.
 fn tunnel_row_label(row: &TunnelMenuRow) -> String {
-    let base = format!("{}   :{}", row.name, row.port);
+    let side = match row.direction {
+        ForwardDirection::Local => "",
+        ForwardDirection::Remote => "R",
+    };
+    let base = format!("{}   {side}:{}", row.name, row.port);
     if row.primary.is_none() {
         format!("{base}  ({})", status_label(row.status))
     } else {
@@ -343,7 +351,11 @@ pub fn gather_tunnel_states(state: &AppState) -> Vec<TunnelState> {
             TunnelState {
                 id: c.id,
                 name: c.name,
-                port: c.local_port,
+                port: match c.direction {
+                    ForwardDirection::Local => c.local_port,
+                    ForwardDirection::Remote => c.remote_port,
+                },
+                direction: c.direction,
                 status,
                 group_id: c.group_id,
             }
@@ -770,6 +782,7 @@ mod tests {
             id: id.to_string(),
             name: format!("fwd-{id}"),
             port: 5000,
+            direction: ForwardDirection::Local,
             status,
             group_id: None,
         }
@@ -1171,5 +1184,16 @@ mod tests {
         assert_eq!(parse_tunnel_item_id(ID_OPEN), None);
         assert_eq!(parse_tunnel_item_id(ID_START_ALL), None);
         assert_eq!(parse_tunnel_item_id("noop:status:abc"), None);
+    }
+
+    #[test]
+    fn reverse_tunnel_row_marks_the_server_side_port() {
+        let mut t = ts("a", ForwardStatus::Connected);
+        t.direction = ForwardDirection::Remote;
+        let model = build_menu_model(&[t], &[], None);
+        assert_eq!(
+            tunnel_row_label(&model.sections[0].rows[0]),
+            "fwd-a   R:5000"
+        );
     }
 }

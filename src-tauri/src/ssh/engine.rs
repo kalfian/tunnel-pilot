@@ -16,17 +16,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch, Notify};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::time::{interval, timeout, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::AppError;
-use crate::ssh::client::{self, Session};
-use crate::ssh::forward::{spawn_forward_conn, ForwardFailSignal, MAX_FORWARD_FAILURES};
+use crate::ssh::client::{self, RemoteConn, Session};
+use crate::ssh::forward::{
+    spawn_forward_conn, spawn_remote_conn, ForwardFailSignal, MAX_FORWARD_FAILURES,
+};
 use crate::ssh::reconnect::backoff;
 use crate::ssh::stats::StatsInner;
-use crate::state::models::{ForwardConfig, ForwardStatus, TunnelStats};
+use crate::state::models::{ForwardConfig, ForwardDirection, ForwardStatus, TunnelStats};
 use crate::state::tunnel_registry::TunnelHandle;
 use crate::state::AppState;
 
@@ -45,6 +47,37 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// `Msg::Disconnect` only queues on the session's channel, but a wedged session
 /// must never let teardown stall past cancel latency.
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Where a tunnel's connections come from (spec 03 §25).
+enum Inbound {
+    /// `-L`: our own listener.
+    Local(TcpListener),
+    /// `-R`: the server's listener, delivered over the SSH session.
+    Remote(mpsc::Receiver<RemoteConn>),
+}
+
+/// One connection to forward.
+enum Incoming {
+    Local(TcpStream),
+    Remote(RemoteConn),
+}
+
+impl Inbound {
+    /// The next connection. Cancel-safe, as both sources are.
+    async fn next(&mut self) -> std::io::Result<Incoming> {
+        match self {
+            Inbound::Local(listener) => {
+                let (sock, _peer) = listener.accept().await?;
+                Ok(Incoming::Local(sock))
+            }
+            Inbound::Remote(rx) => match rx.recv().await {
+                Some(conn) => Ok(Incoming::Remote(conn)),
+                // The session ended; the liveness poll tears the attempt down.
+                None => std::future::pending().await,
+            },
+        }
+    }
+}
 
 /// What the supervisor should do after a session teardown.
 enum Flow {
@@ -79,13 +112,13 @@ pub async fn connect_forward(state: &Arc<AppState>, id: &str) -> Result<(), AppE
     if state.registry.contains(id) {
         disconnect_forward(state, id, false).await?;
     }
-    // Conflict: any OTHER tunnel on the same local port → disconnect it.
+    // Conflict: any OTHER tunnel on the same listening port → disconnect it.
     for other in state.registry.all_ids() {
         if other == id {
             continue;
         }
         if let Some(oc) = state.get_config(&other) {
-            if oc.local_bind_address == cfg.local_bind_address && oc.local_port == cfg.local_port {
+            if oc.same_listener(&cfg) {
                 disconnect_forward(state, &other, false).await?;
             }
         }
@@ -322,7 +355,7 @@ async fn supervise(
             .run_until_cancelled(bind_connect_auth(&state, &cfg))
             .await;
 
-        let (listener, session) = match connect_result {
+        let (mut inbound, session) = match connect_result {
             None => {
                 if parent.is_cancelled() {
                     break 'supervisor; // user disconnect/delete
@@ -375,7 +408,7 @@ async fn supervise(
         if !out.applied {
             // Lost the race to a user disconnect (now disconnecting) → tear this
             // session down and let the command handler finish to disconnected.
-            drop(listener);
+            drop(inbound);
             let _ = timeout(
                 DISCONNECT_TIMEOUT,
                 session.disconnect(russh::Disconnect::ByApplication, "", ""),
@@ -404,7 +437,7 @@ async fn supervise(
             id: &id,
             cfg: &cfg,
             session: &session,
-            listener: &listener,
+            inbound: &mut inbound,
             stats: &stats,
             stats_tx: &stats_tx,
             fail: &fail,
@@ -416,7 +449,7 @@ async fn supervise(
 
         // ---- teardown of this session ----
         stats.mark_disconnected();
-        drop(listener); // release the local port
+        drop(inbound); // release the local port
         let _ = timeout(
             DISCONNECT_TIMEOUT,
             session.disconnect(russh::Disconnect::ByApplication, "", ""),
@@ -478,15 +511,20 @@ async fn supervise(
 }
 
 /// Bind the local listener (5×500ms EADDRINUSE retry), SSH-connect, and
-/// authenticate. Runs entirely inside `run_until_cancelled` so a teardown during
+/// authenticate; a reverse tunnel instead asks the server to listen, last. Runs entirely inside `run_until_cancelled` so a teardown during
 /// any step drops the (possibly bound) listener and aborts the connect (F24).
 async fn bind_connect_auth(
     state: &Arc<AppState>,
     cfg: &ForwardConfig,
-) -> Result<(TcpListener, Session), AppError> {
-    let addr = format!("{}:{}", cfg.local_bind_address, cfg.local_port);
-    let listener = bind_local(&addr).await?;
-    let (mut session, presented) = match client::connect(cfg).await {
+) -> Result<(Inbound, Session), AppError> {
+    let listener = match cfg.direction {
+        ForwardDirection::Local => {
+            let addr = format!("{}:{}", cfg.local_bind_address, cfg.local_port);
+            Some(bind_local(&addr).await?)
+        }
+        ForwardDirection::Remote => None,
+    };
+    let (mut session, presented, incoming) = match client::connect(cfg).await {
         Ok(pair) => pair,
         Err(client::ConnectError::HostKey(mismatch)) => {
             // Keep the refused key on the tunnel so the UI can show both
@@ -520,7 +558,15 @@ async fn bind_connect_auth(
             tracing::warn!(tunnel = %cfg.id, error = %e, "could not persist the pinned host key");
         }
     }
-    Ok((listener, session))
+    let inbound = match (listener, incoming) {
+        (Some(listener), _) => Inbound::Local(listener),
+        (None, Some(incoming)) => {
+            client::request_remote_listener(&session, cfg).await?;
+            Inbound::Remote(incoming)
+        }
+        (None, None) => return Err(AppError::Connection("tunnel has no listener".into())),
+    };
+    Ok((inbound, session))
 }
 
 /// Bind with 5×500ms retry on `AddrInUse` (spec 03 §1, F25). `ErrorKind` is
@@ -551,7 +597,7 @@ struct AcceptCtx<'a> {
     id: &'a str,
     cfg: &'a Arc<ForwardConfig>,
     session: &'a Arc<Session>,
-    listener: &'a TcpListener,
+    inbound: &'a mut Inbound,
     stats: &'a Arc<StatsInner>,
     stats_tx: &'a watch::Sender<TunnelStats>,
     fail: &'a ForwardFailSignal,
@@ -589,10 +635,18 @@ async fn accept_loop(ctx: AcceptCtx<'_>) -> Disposition {
                 return Disposition::Reconnect;
             }
 
-            // New local connection → spawn a forward child.
-            accept = ctx.listener.accept() => {
+            // New connection (local or from the server) → spawn a forward child.
+            accept = ctx.inbound.next() => {
                 match accept {
-                    Ok((sock, _peer)) => {
+                    Ok(Incoming::Remote(conn)) => {
+                        spawn_remote_conn(
+                            conn,
+                            ctx.cfg.clone(),
+                            ctx.stats.clone(),
+                            ctx.attempt_cancel.clone(),
+                        );
+                    }
+                    Ok(Incoming::Local(sock)) => {
                         spawn_forward_conn(
                             ctx.session.clone(),
                             sock,

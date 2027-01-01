@@ -34,6 +34,8 @@
   } from "../ipc";
   import { hydrateAll } from "../hydrate";
   import { groupColorVar } from "../ui/groupColors";
+  import { describeReverseRoute, listenPort } from "../ui/format";
+  import ReverseBadge from "./ReverseBadge.svelte";
   import StatusDot from "./ui/StatusDot.svelte";
   import Icon from "./ui/Icon.svelte";
 
@@ -199,13 +201,18 @@
             data-tray-row
             title={status === "error" && $lastErrorById[f.id]
               ? $lastErrorById[f.id]
-              : undefined}
-            aria-label={actionLabel(status, f.name)}
+              : f.direction === "remote"
+                ? describeReverseRoute(f)
+                : undefined}
+            aria-label={f.direction === "remote"
+              ? `${actionLabel(status, f.name)}, reverse tunnel on server port ${f.remotePort}`
+              : actionLabel(status, f.name)}
             onclick={() => void primaryAction(f)}
           >
             <StatusDot {status} />
             <span class="nm">{f.name}</span>
-            <span class="rt mono">:{f.localPort}</span>
+            {#if f.direction === "remote"}<ReverseBadge />{/if}
+            <span class="rt mono">:{listenPort(f)}</span>
           </button>
         {/each}
       {/each}

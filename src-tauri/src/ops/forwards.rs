@@ -15,11 +15,13 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use crate::cli::protocol::host_port;
 use crate::error::AppError;
 use crate::ops::variables::{self, Binding};
 use crate::ssh::engine;
 use crate::state::models::{
-    ForwardConfig, ForwardInput, ForwardRuntime, ForwardStatus, HostKeyPin, TunnelStats,
+    ForwardConfig, ForwardDirection, ForwardInput, ForwardRuntime, ForwardStatus, HostKeyPin,
+    TunnelStats,
 };
 use crate::state::AppState;
 
@@ -35,6 +37,7 @@ fn config_from_input(
     ForwardConfig {
         id,
         name: input.name,
+        direction: input.direction,
         ssh_host: input.ssh_host,
         ssh_port: input.ssh_port,
         ssh_username: input.ssh_username,
@@ -59,6 +62,7 @@ fn config_from_input(
 pub fn input_from_config(cfg: &ForwardConfig) -> ForwardInput {
     ForwardInput {
         name: cfg.name.clone(),
+        direction: cfg.direction,
         ssh_host: cfg.ssh_host.clone(),
         ssh_port: cfg.ssh_port,
         ssh_username: cfg.ssh_username.clone(),
@@ -75,8 +79,8 @@ pub fn input_from_config(cfg: &ForwardConfig) -> ForwardInput {
     }
 }
 
-/// Build the `ssh -N -L ...` CLI string for a forward (spec 03 §17 — replicate
-/// v1 EXACTLY). Token order: `ssh -N -L <fwd> -p <port> [-i <identity>]
+/// Build the `ssh -N -L ...` (or `-R`, spec 03 §25) CLI string for a forward
+/// (spec 03 §17 — the `-L` form replicates v1 EXACTLY). Token order: `ssh -N -L <fwd> -p <port> [-i <identity>]
 /// user@host`. **Never** includes the password (AGENTS §8).
 ///
 /// - `<fwd>` = `<bindPrefix><localPort>:<remoteHost>:<remotePort>` where
@@ -88,20 +92,36 @@ pub fn input_from_config(cfg: &ForwardConfig) -> ForwardInput {
 ///   (v1 used double quotes for a space only, which does not stop `$()`).
 ///   Every other user-supplied token is quoted the same way.
 pub fn build_ssh_command(cfg: &ForwardConfig) -> String {
-    let bind_prefix = if cfg.local_bind_address == "127.0.0.1" {
-        String::new()
-    } else {
-        format!("{}:", cfg.local_bind_address)
+    let (flag, forward_spec) = match cfg.direction {
+        ForwardDirection::Local => {
+            let bind_prefix = if cfg.local_bind_address == "127.0.0.1" {
+                String::new()
+            } else {
+                format!("{}:", cfg.local_bind_address)
+            };
+            let spec = format!(
+                "{}{}:{}:{}",
+                bind_prefix, cfg.local_port, cfg.remote_host, cfg.remote_port
+            );
+            ("-L", spec)
+        }
+        // `-R [bind:]serverPort:targetHost:targetPort`; "localhost" is what
+        // `ssh` asks for when no bind address is given.
+        ForwardDirection::Remote => {
+            let listen = if cfg.remote_host == "localhost" {
+                cfg.remote_port.to_string()
+            } else {
+                host_port(&cfg.remote_host, cfg.remote_port)
+            };
+            let target = host_port(&cfg.local_bind_address, cfg.local_port);
+            ("-R", format!("{listen}:{target}"))
+        }
     };
-    let forward_spec = format!(
-        "{}{}:{}:{}",
-        bind_prefix, cfg.local_port, cfg.remote_host, cfg.remote_port
-    );
 
     let mut parts = vec![
         "ssh".to_string(),
         "-N".to_string(),
-        "-L".to_string(),
+        flag.to_string(),
         shell_quote(&forward_spec),
         "-p".to_string(),
         cfg.ssh_port.to_string(),
@@ -554,6 +574,7 @@ mod tests {
         ForwardConfig {
             id: "id".into(),
             name: "Prod DB".into(),
+            direction: Default::default(),
             ssh_host: "bastion.example.com".into(),
             ssh_port: 22,
             ssh_username: "deploy".into(),
@@ -704,6 +725,7 @@ mod tests {
 
         let input = ForwardInput {
             name: "After".into(),
+            direction: Default::default(),
             ssh_host: "new.example.com".into(),
             ssh_port: 22,
             ssh_username: "deploy".into(),
@@ -793,5 +815,49 @@ mod tests {
         assert!(out.contains("-i '/k/`id`'"), "{out}");
         cfg.identity_file_path = Some("~/.ssh/id_ed25519".into());
         assert!(build_ssh_command(&cfg).contains("-i ~/.ssh/id_ed25519 "));
+    }
+
+    #[test]
+    fn ssh_command_for_a_reverse_tunnel_uses_dash_r() {
+        let mut cfg = crate::cli::protocol::sample_config("id", "web");
+        cfg.direction = ForwardDirection::Remote;
+        cfg.local_port = 3000;
+        cfg.remote_host = "localhost".into();
+        cfg.remote_port = 8080;
+        assert_eq!(
+            build_ssh_command(&cfg),
+            "ssh -N -R 8080:127.0.0.1:3000 -p 22 deploy@bastion.example.com"
+        );
+        // A wildcard bind is quoted (the shell would glob it); IPv6 is bracketed.
+        cfg.remote_host = "*".into();
+        cfg.local_bind_address = "::1".into();
+        assert!(build_ssh_command(&cfg).contains("-R '*:8080:[::1]:3000'"));
+    }
+
+    #[test]
+    fn a_config_without_direction_is_local() {
+        let mut json =
+            serde_json::to_value(crate::cli::protocol::sample_config("id", "db")).unwrap();
+        assert_eq!(json["direction"], "local");
+        json.as_object_mut().unwrap().remove("direction");
+        let cfg: ForwardConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(cfg.direction, ForwardDirection::Local);
+    }
+
+    #[test]
+    fn only_the_same_listening_side_conflicts() {
+        let local = crate::cli::protocol::sample_config("a", "a");
+        let remote = ForwardConfig {
+            direction: ForwardDirection::Remote,
+            ..local.clone()
+        };
+        assert!(local.same_listener(&local) && remote.same_listener(&remote));
+        assert!(!local.same_listener(&remote) && !remote.same_listener(&local));
+        // Two reverse tunnels to one local service, from different servers.
+        let elsewhere = ForwardConfig {
+            ssh_host: "other.example.com".into(),
+            ..remote.clone()
+        };
+        assert!(!remote.same_listener(&elsewhere));
     }
 }

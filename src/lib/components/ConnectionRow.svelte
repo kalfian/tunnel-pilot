@@ -16,10 +16,15 @@
     assignForwardGroup,
   } from "../ipc";
   import { pushToast } from "../ui/toast";
-  import { formatHostPort, formatRoute } from "../ui/format";
+  import {
+    describeReverseRoute,
+    formatHostPort,
+    formatRoute,
+  } from "../ui/format";
   import StatusDot from "./ui/StatusDot.svelte";
   import Toggle from "./ui/Toggle.svelte";
   import StatChips from "./StatChips.svelte";
+  import ReverseBadge from "./ReverseBadge.svelte";
   import TagPill from "./ui/TagPill.svelte";
   import Menu, { type MenuItem } from "./ui/Menu.svelte";
   import Icon from "./ui/Icon.svelte";
@@ -83,14 +88,7 @@
     status === "connecting" || status === "disconnecting",
   );
   const isOn = $derived(status === "connected" || status === "connecting");
-  const route = $derived(
-    formatRoute(
-      forward.localBindAddress,
-      forward.localPort,
-      forward.remoteHost,
-      forward.remotePort,
-    ),
-  );
+  const route = $derived(formatRoute(forward));
 
   // A refused host key replaces the routine error strip: it is never
   // auto-retried, and "Retry" would only be refused again.
@@ -274,10 +272,15 @@
           </span>
         {/if}
       </span>
-      {#if status === "error"}
-        <span class="route mono selectable" title={route}>{route}</span>
-      {:else if SUBTITLE[status]}
+      {#if SUBTITLE[status]}
         <span class="subtitle">{SUBTITLE[status]}</span>
+      {:else if forward.direction === "remote"}
+        {@const described = describeReverseRoute(forward)}
+        <span class="route-line" title={described}>
+          <ReverseBadge />
+          <span class="route mono selectable" aria-hidden="true">{route}</span>
+          <span class="sr-only">{described}</span>
+        </span>
       {:else}
         <span class="route mono selectable" title={route}>{route}</span>
       {/if}
@@ -521,6 +524,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .route-line {
+    position: relative; /* contains the sr-only text */
+    display: flex;
+    flex-wrap: wrap; /* narrow: the route drops below the badge, not away */
+    align-items: center;
+    gap: var(--sp-1) var(--sp-2);
+    min-width: 0;
   }
   .route {
     font-size: var(--fs-mono);

@@ -1,13 +1,20 @@
 <script lang="ts">
   import { pickIdentityFile } from "../platform";
   import { isWeb } from "../runtime";
-  import type { ForwardConfig, ForwardInput, HostKeyPin } from "../types";
+  import type {
+    ForwardConfig,
+    ForwardDirection,
+    ForwardInput,
+    HostKeyPin,
+  } from "../types";
   import {
     validateForwardForm,
     isFormValid,
     resolveUsername,
     variableToken,
     endpointKey,
+    isLoopbackAddress,
+    ENDPOINT_LABELS,
     type ForwardFormField,
     type ForwardFormValues,
   } from "../validation";
@@ -79,6 +86,7 @@
   let identityFilePath = $state(c?.identityFilePath ?? "");
   let passwordVariable = $state(c?.passwordVariable ?? "");
   let password = $state("");
+  let direction = $state<ForwardDirection>(c?.direction ?? "local");
   let localBindAddress = $state(c?.localBindAddress ?? "127.0.0.1");
   let localPort = $state(c ? String(c.localPort) : "");
   let remoteHost = $state(c?.remoteHost ?? "");
@@ -200,11 +208,45 @@
 
   const num = (s: string): number => (s.trim() === "" ? NaN : Number(s));
 
+  // --- Direction (spec 03 §25) ---
+  const reverse = $derived(direction === "remote");
+  const labels = $derived(ENDPOINT_LABELS[direction]);
+  // A blank bind address already fails validation; don't warn about it too.
+  const exposed = $derived(
+    reverse && remoteHost.trim() !== "" && !isLoopbackAddress(remoteHost),
+  );
+  // True while `remoteHost` holds our "localhost" default, not the user's text.
+  let remoteHostIsDefault = false;
+
+  function setRemoteHost(v: string): void {
+    remoteHost = v;
+    remoteHostIsDefault = false;
+  }
+
+  /**
+   * `remoteHost` is a bind address on the server for a reverse tunnel (with a
+   * sane default) and a destination for a local one (without). Only a blank
+   * field is filled and only that fill is undone: typed values always stay.
+   */
+  function setDirection(next: ForwardDirection): void {
+    if (next === direction) return;
+    direction = next;
+    if (next === "remote" && remoteHost.trim() === "") {
+      remoteHost = "localhost";
+      remoteHostIsDefault = true;
+    } else if (next === "local" && remoteHostIsDefault) {
+      remoteHost = "";
+      remoteHostIsDefault = false;
+      touched.delete("remoteHost"); // blank again, but not the user's doing
+    }
+  }
+
   const values = $derived<ForwardFormValues>({
     name,
     sshHost,
     sshPort: num(sshPort),
     sshUsername,
+    direction,
     localBindAddress,
     localPort: num(localPort),
     remoteHost,
@@ -230,6 +272,7 @@
       identityFilePath !== (c?.identityFilePath ?? "") ||
       passwordVariable !== (c?.passwordVariable ?? "") ||
       password !== "" ||
+      direction !== (c?.direction ?? "local") ||
       localBindAddress !== (c?.localBindAddress ?? "127.0.0.1") ||
       localPort !== (c ? String(c.localPort) : "") ||
       remoteHost !== (c?.remoteHost ?? "") ||
@@ -275,6 +318,7 @@
       sshUsername: sshUsername.trim(),
       identityFilePath:
         authMode === "identity" ? identityFilePath.trim() || null : null,
+      direction,
       localBindAddress: localBindAddress.trim(),
       localPort: num(localPort),
       remoteHost: remoteHost.trim(),
@@ -454,6 +498,66 @@
 
 <!-- ⌘↵ saves from anywhere in the (modal) form (spec §7 keyboard). -->
 <svelte:window onkeydown={onKeydown} />
+
+<!-- One field pair per side; the listener's pair always comes first. -->
+{#snippet localSide()}
+  <div class="fwd-pair">
+    <Input
+      id="f-local-host"
+      ariaLabel={labels.localBindAddress}
+      bind:value={localBindAddress}
+      placeholder="127.0.0.1"
+      mono
+      invalid={!!showErr("localBindAddress")}
+      errorText={showErr("localBindAddress")}
+      onkeydown={() => touch("localBindAddress")}
+    />
+    <Input
+      id="f-local-port"
+      ariaLabel={labels.localPort}
+      type="number"
+      inputmode="numeric"
+      min={1}
+      max={65535}
+      bind:value={localPort}
+      placeholder={reverse ? "3000" : "5432"}
+      mono
+      invalid={!!showErr("localPort")}
+      errorText={showErr("localPort")}
+      onkeydown={() => touch("localPort")}
+    />
+  </div>
+{/snippet}
+
+{#snippet remoteSide()}
+  <div class="fwd-pair">
+    <Input
+      id="f-remote-host"
+      ariaLabel={labels.remoteHost}
+      bind:value={() => remoteHost, setRemoteHost}
+      placeholder={reverse ? "localhost" : "10.0.4.12"}
+      mono
+      describedby={reverse ? "f-bind-hint" : undefined}
+      invalid={!!showErr("remoteHost")}
+      errorText={showErr("remoteHost")}
+      onkeydown={() => touch("remoteHost")}
+    />
+    <Input
+      id="f-remote-port"
+      ariaLabel={labels.remotePort}
+      type="number"
+      inputmode="numeric"
+      min={1}
+      max={65535}
+      bind:value={remotePort}
+      placeholder={reverse ? "8080" : "5432"}
+      mono
+      invalid={!!showErr("remotePort")}
+      errorText={showErr("remotePort")}
+      onkeydown={() => touch("remotePort")}
+    />
+  </div>
+{/snippet}
 
 <Dialog
   title={mode === "add" ? "Add tunnel" : "Edit tunnel"}
@@ -828,63 +932,60 @@
       {/if}
 
       <p class="overline group-head">Port forwarding</p>
+      <SegmentedControl
+        value={direction}
+        ariaLabel="Tunnel direction"
+        options={[
+          { value: "local", label: "Local (-L)" },
+          { value: "remote", label: "Reverse (-R)" },
+        ]}
+        onchange={setDirection}
+      />
+      <p class="hint">
+        {#if reverse}
+          The SSH server listens, and connections come back through the tunnel
+          to
+          {#if isWeb}
+            a target that the machine running Tunnel Pilot can reach, not this
+            computer.
+          {:else}
+            this machine or a target it can reach.
+          {/if}
+        {:else if isWeb}
+          The machine running Tunnel Pilot listens, not this computer, and
+          connections go through the SSH server to a target it can reach.
+        {:else}
+          This machine listens, and connections go through the SSH server to a
+          target it can reach.
+        {/if}
+      </p>
       <div class="forwarding">
-        <div class="fwd-col">
-          <span class="overline sub">Local</span>
-          <div class="fwd-pair">
-            <Input
-              ariaLabel="Local bind address"
-              bind:value={localBindAddress}
-              placeholder="127.0.0.1"
-              mono
-              invalid={!!showErr("localBindAddress")}
-              errorText={showErr("localBindAddress")}
-              onkeydown={() => touch("localBindAddress")}
-            />
-            <Input
-              ariaLabel="Local port"
-              type="number"
-              inputmode="numeric"
-              min={1}
-              max={65535}
-              bind:value={localPort}
-              placeholder="5432"
-              mono
-              invalid={!!showErr("localPort")}
-              errorText={showErr("localPort")}
-              onkeydown={() => touch("localPort")}
-            />
-          </div>
+        <div class="fwd-col" role="group" aria-labelledby="f-listen-head">
+          <span class="overline" id="f-listen-head">
+            {reverse ? "SSH server listens on" : "Tunnel Pilot listens on"}
+          </span>
+          {#if reverse}{@render remoteSide()}{:else}{@render localSide()}{/if}
         </div>
         <span class="arrow mono" aria-hidden="true">→</span>
-        <div class="fwd-col">
-          <span class="overline sub">Remote</span>
-          <div class="fwd-pair">
-            <Input
-              ariaLabel="Remote host"
-              bind:value={remoteHost}
-              placeholder="10.0.4.12"
-              mono
-              invalid={!!showErr("remoteHost")}
-              errorText={showErr("remoteHost")}
-              onkeydown={() => touch("remoteHost")}
-            />
-            <Input
-              ariaLabel="Remote port"
-              type="number"
-              inputmode="numeric"
-              min={1}
-              max={65535}
-              bind:value={remotePort}
-              placeholder="5432"
-              mono
-              invalid={!!showErr("remotePort")}
-              errorText={showErr("remotePort")}
-              onkeydown={() => touch("remotePort")}
-            />
-          </div>
+        <div class="fwd-col" role="group" aria-labelledby="f-target-head">
+          <span class="overline" id="f-target-head">Delivers to</span>
+          {#if reverse}{@render localSide()}{:else}{@render remoteSide()}{/if}
         </div>
       </div>
+      {#if reverse}
+        <p class="hint" class:warn={exposed} id="f-bind-hint">
+          {#if exposed}
+            Other machines may be able to reach this port. That needs
+            <span class="mono tok">GatewayPorts</span> enabled in the server's sshd;
+            without it, sshd silently listens on loopback only.
+          {:else}
+            With <span class="mono tok">localhost</span>, only the server itself
+            can connect. Any other address needs
+            <span class="mono tok">GatewayPorts</span> enabled in the server's sshd;
+            without it, sshd silently listens on loopback only.
+          {/if}
+        </p>
+      {/if}
     </div>
 
     <div class="panel" hidden={tab !== "advanced"}>
@@ -1032,7 +1133,7 @@
   .forwarding {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
-    align-items: end;
+    align-items: start; /* an error under one side must not shift the other */
     gap: var(--sp-3);
   }
   .fwd-col {
@@ -1041,18 +1142,30 @@
     gap: var(--sp-2);
     min-width: 0;
   }
-  .sub {
-    color: var(--text-3);
-  }
   .fwd-pair {
     display: grid;
     grid-template-columns: 1.4fr 1fr;
     gap: var(--sp-2);
   }
+  /* Level with the inputs, below the one-line headings. */
   .arrow {
-    padding-bottom: var(--sp-3);
+    display: grid;
+    place-items: center;
+    height: var(--input-h);
+    margin-top: calc(var(--lh-label) + var(--sp-2));
     color: var(--text-2);
     font-size: var(--fs-title-md);
+  }
+  /* Phones: side by side, an address no longer fits its field. */
+  @media (max-width: 480px) {
+    .forwarding {
+      grid-template-columns: 1fr;
+    }
+    .arrow {
+      height: auto;
+      margin-top: 0;
+      transform: rotate(90deg);
+    }
   }
   .hint {
     margin: 0;

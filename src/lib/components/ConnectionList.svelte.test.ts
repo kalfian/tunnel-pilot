@@ -47,6 +47,7 @@ function mk(
     sshUsername: "deploy",
     identityFilePath: null,
     hasStoredPassword: true,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 5432,
     remoteHost: "10.0.4.12",
@@ -80,6 +81,7 @@ const EMPTY: TunnelStats = {
 
 function renderList(
   over: {
+    forwards?: ForwardConfig[];
     groups?: TunnelGroup[];
     filterQuery?: string;
     activeTag?: string | null;
@@ -88,7 +90,7 @@ function renderList(
 ) {
   return render(ConnectionList, {
     props: {
-      forwards: FORWARDS,
+      forwards: over.forwards ?? FORWARDS,
       groups: over.groups ?? GROUPS,
       statusById: over.status ?? {},
       statsById: { a: EMPTY, b: EMPTY, c: EMPTY },
@@ -144,6 +146,18 @@ describe("ConnectionList — groups", () => {
     renderList();
     await fireEvent.click(screen.getByRole("button", { name: /start all/i }));
     expect(startGroup).toHaveBeenCalledWith("g1");
+  });
+
+  it("finds reverse tunnels by “reverse” in the filter", () => {
+    renderList({
+      filterQuery: "reverse",
+      forwards: [
+        FORWARDS[0],
+        { ...mk("r", "Webhook", null), direction: "remote" },
+      ],
+    });
+    expect(screen.getByText("Webhook")).toBeInTheDocument();
+    expect(screen.queryByText("Alpha")).toBeNull();
   });
 
   it("filters by tag to just the tagged tunnel", () => {

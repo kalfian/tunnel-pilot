@@ -63,6 +63,7 @@ function fwd(over: Partial<ForwardConfig>): ForwardConfig {
     sshUsername: "deploy",
     identityFilePath: null,
     hasStoredPassword: false,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 5432,
     remoteHost: "db",

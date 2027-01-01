@@ -76,6 +76,7 @@ function mk(id: string, name: string, groupId: string | null): ForwardConfig {
     sshUsername: "deploy",
     identityFilePath: null,
     hasStoredPassword: true,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 5432,
     remoteHost: "10.0.4.12",

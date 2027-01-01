@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::state::models::{ForwardConfig, TunnelGroup, Variable};
+use crate::state::models::{ForwardConfig, ForwardDirection, TunnelGroup, Variable};
 
 /// Current backup format version (spec 04 §13). v1 backups are `version:1`.
 pub const BACKUP_VERSION: u32 = 2;
@@ -43,9 +43,10 @@ pub struct ImportResult {
 
 /// The natural dedupe key for a forward on a MERGE (spec 04 §11): a forward is a
 /// duplicate of an existing one if the ids match OR this identity tuple matches.
-fn natural_key(f: &ForwardConfig) -> (String, String, u16, u16, String, u16) {
+fn natural_key(f: &ForwardConfig) -> (String, ForwardDirection, String, u16, u16, String, u16) {
     (
         f.name.clone(),
+        f.direction,
         f.ssh_host.clone(),
         f.ssh_port,
         f.local_port,
@@ -350,6 +351,7 @@ mod tests {
         ForwardConfig {
             id: id.into(),
             name: name.into(),
+            direction: Default::default(),
             ssh_host: "h".into(),
             ssh_port: 22,
             ssh_username: "u".into(),
@@ -438,6 +440,7 @@ mod tests {
         let f = ForwardConfig {
             id: "x".into(),
             name: "n".into(),
+            direction: Default::default(),
             ssh_host: "h".into(),
             ssh_port: 22,
             ssh_username: "u".into(),

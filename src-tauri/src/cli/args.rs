@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use crate::cli::protocol::{ForwardFields, MAX_TIMEOUT_MS, MIN_TIMEOUT_MS};
 use crate::cli::shim::ShimTarget;
+use crate::state::models::ForwardDirection;
 
 /// Lower/upper bounds for `--timeout`, in seconds (mirrors the server clamp).
 pub const MIN_TIMEOUT_SECS: u64 = MIN_TIMEOUT_MS / 1_000;
@@ -328,6 +329,11 @@ FIELD OPTIONS (add / edit):
     --ssh-port <port>          SSH port (default 22)
     --forward, -L <spec>       [bind:]localPort:remoteHost:remotePort, as in 'ssh -L'
                                (bind defaults to 127.0.0.1)
+    --remote-forward, -R <spec>
+                               [bind:]serverPort:localHost:localPort, as in 'ssh -R':
+                               the SSH server listens, connections come here
+                               (bind defaults to localhost; anything wider needs
+                               GatewayPorts in the server's sshd_config)
     --identity <keyfile>       Private key file (switches edit to key auth and
                                clears a stored password)
     --password                 Prompt for a password (echo off)
@@ -497,10 +503,25 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
                     "--forward"
                 };
                 let spec = parse_forward(&take_value(arg, flag, &mut rest)?)?;
+                set_direction(&mut fields, ForwardDirection::Local)?;
                 fields.local_bind_address = Some(spec.bind);
-                fields.local_port = Some(spec.local_port);
-                fields.remote_host = Some(spec.remote_host);
-                fields.remote_port = Some(spec.remote_port);
+                fields.local_port = Some(spec.listen_port);
+                fields.remote_host = Some(spec.target_host);
+                fields.remote_port = Some(spec.target_port);
+            }
+            _ if is_flag(arg, "--remote-forward") || is_flag(arg, "-R") => {
+                field_flag = Some("--remote-forward");
+                let flag = if arg.starts_with("-R") {
+                    "-R"
+                } else {
+                    "--remote-forward"
+                };
+                let spec = parse_remote_forward(&take_value(arg, flag, &mut rest)?)?;
+                set_direction(&mut fields, ForwardDirection::Remote)?;
+                fields.remote_host = Some(spec.bind);
+                fields.remote_port = Some(spec.listen_port);
+                fields.local_bind_address = Some(spec.target_host);
+                fields.local_port = Some(spec.target_port);
             }
             _ if is_flag(arg, "--identity") => {
                 field_flag = Some("--identity");
@@ -688,7 +709,8 @@ pub fn parse(args: &[String]) -> Result<Invocation, UsageError> {
             }
             if fields.local_port.is_none() {
                 return Err(UsageError::new(
-                    "'add' needs --forward <[bind:]localPort:remoteHost:remotePort>",
+                    "'add' needs --forward <[bind:]localPort:remoteHost:remotePort> or \
+                     --remote-forward <[bind:]serverPort:localHost:localPort>",
                 ));
             }
             if fields.identity_file_path.is_none()
@@ -920,30 +942,71 @@ pub fn parse_ssh(raw: &str) -> Result<(Option<String>, String, Option<u16>), Usa
     Ok((user, host, port))
 }
 
-/// A parsed `--forward` / `-L` spec.
+/// A tunnel has one direction: `-L` and `-R` exclude each other.
+fn set_direction(
+    fields: &mut ForwardFields,
+    direction: ForwardDirection,
+) -> Result<(), UsageError> {
+    if fields.direction.is_some_and(|d| d != direction) {
+        return Err(UsageError::new(
+            "use either --forward (-L) or --remote-forward (-R), not both",
+        ));
+    }
+    fields.direction = Some(direction);
+    Ok(())
+}
+
+/// A parsed `-L` / `-R` spec: who listens, and where connections go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardSpec {
     pub bind: String,
-    pub local_port: u16,
-    pub remote_host: String,
-    pub remote_port: u16,
+    pub listen_port: u16,
+    pub target_host: String,
+    pub target_port: u16,
 }
 
 /// `--forward` value in `ssh -L` syntax: `[bind:]localPort:remoteHost:remotePort`.
-/// `bind` and `remoteHost` may be bracketed IPv6 literals; `*` binds all
-/// interfaces (`0.0.0.0`), as in OpenSSH. Pure.
+/// `*` binds all interfaces (`0.0.0.0`), as in OpenSSH. Pure.
 pub fn parse_forward(raw: &str) -> Result<ForwardSpec, UsageError> {
-    let bad = || {
-        UsageError::new(format!(
-            "--forward expects [bind:]localPort:remoteHost:remotePort, got '{raw}'"
-        ))
-    };
+    let mut spec = parse_spec(
+        raw,
+        "--forward",
+        "[bind:]localPort:remoteHost:remotePort",
+        "127.0.0.1",
+    )?;
+    if spec.bind == "*" {
+        spec.bind = "0.0.0.0".to_string();
+    }
+    Ok(spec)
+}
+
+/// `--remote-forward` value in `ssh -R` syntax:
+/// `[bind:]serverPort:localHost:localPort`. `*` is kept: it asks the server for
+/// every interface, IPv4 and IPv6. Pure.
+pub fn parse_remote_forward(raw: &str) -> Result<ForwardSpec, UsageError> {
+    parse_spec(
+        raw,
+        "--remote-forward",
+        "[bind:]serverPort:localHost:localPort",
+        "localhost",
+    )
+}
+
+/// `[bind:]listenPort:targetHost:targetPort`. `bind` and `targetHost` may be
+/// bracketed IPv6 literals.
+fn parse_spec(
+    raw: &str,
+    flag: &str,
+    syntax: &str,
+    default_bind: &str,
+) -> Result<ForwardSpec, UsageError> {
+    let bad = || UsageError::new(format!("{flag} expects {syntax}, got '{raw}'"));
     let raw = raw.trim();
-    // remotePort: after the last ':'.
-    let (rest, remote_port) = raw.rsplit_once(':').ok_or_else(bad)?;
-    let remote_port = parse_port("--forward remote port", remote_port)?;
-    // remoteHost: a bracketed literal, or the segment after the next ':'.
-    let (rest, remote_host) = if rest.ends_with(']') {
+    // targetPort: after the last ':'.
+    let (rest, target_port) = raw.rsplit_once(':').ok_or_else(bad)?;
+    let target_port = parse_port(&format!("{flag} target port"), target_port)?;
+    // targetHost: a bracketed literal, or the segment after the next ':'.
+    let (rest, target_host) = if rest.ends_with(']') {
         let open = rest.rfind('[').ok_or_else(bad)?;
         let head = rest[..open].strip_suffix(':').ok_or_else(bad)?;
         (head, unbracket(&rest[open..]).to_string())
@@ -951,25 +1014,23 @@ pub fn parse_forward(raw: &str) -> Result<ForwardSpec, UsageError> {
         let (head, host) = rest.rsplit_once(':').ok_or_else(bad)?;
         (head, host.to_string())
     };
-    if remote_host.is_empty() {
+    if target_host.is_empty() {
         return Err(bad());
     }
-    // localPort, with an optional bind address before it.
-    let (bind, local_port) = match rest.rsplit_once(':') {
+    // listenPort, with an optional bind address before it.
+    let (bind, listen_port) = match rest.rsplit_once(':') {
         Some((bind, port)) => (unbracket(bind).to_string(), port),
-        None => ("127.0.0.1".to_string(), rest),
+        None => (default_bind.to_string(), rest),
     };
-    let local_port = parse_port("--forward local port", local_port)?;
-    let bind = match bind.as_str() {
-        "" => return Err(bad()),
-        "*" => "0.0.0.0".to_string(),
-        _ => bind,
-    };
+    let listen_port = parse_port(&format!("{flag} listening port"), listen_port)?;
+    if bind.is_empty() {
+        return Err(bad());
+    }
     Ok(ForwardSpec {
         bind,
-        local_port,
-        remote_host,
-        remote_port,
+        listen_port,
+        target_host,
+        target_port,
     })
 }
 
@@ -1393,17 +1454,17 @@ mod tests {
     fn parse_forward_follows_ssh_dash_l_syntax() {
         let spec = parse_forward("5432:db.internal:5432").expect("spec");
         assert_eq!(spec.bind, "127.0.0.1");
-        assert_eq!(spec.local_port, 5432);
-        assert_eq!(spec.remote_host, "db.internal");
-        assert_eq!(spec.remote_port, 5432);
+        assert_eq!(spec.listen_port, 5432);
+        assert_eq!(spec.target_host, "db.internal");
+        assert_eq!(spec.target_port, 5432);
 
         let spec = parse_forward("0.0.0.0:8080:web:80").expect("bind");
         assert_eq!(spec.bind, "0.0.0.0");
-        assert_eq!(spec.local_port, 8080);
+        assert_eq!(spec.listen_port, 8080);
 
         let spec = parse_forward("*:8080:[fe80::1]:80").expect("wildcard + ipv6");
         assert_eq!(spec.bind, "0.0.0.0");
-        assert_eq!(spec.remote_host, "fe80::1");
+        assert_eq!(spec.target_host, "fe80::1");
 
         let spec = parse_forward("[::1]:9000:svc:90").expect("ipv6 bind");
         assert_eq!(spec.bind, "::1");
@@ -1679,5 +1740,32 @@ mod tests {
         ] {
             assert!(parse_str(&bad).is_err(), "{bad:?} must be rejected");
         }
+    }
+
+    #[test]
+    fn remote_forward_follows_ssh_dash_r_syntax() {
+        let spec = parse_remote_forward("8080:127.0.0.1:3000").expect("spec");
+        assert_eq!((spec.bind.as_str(), spec.listen_port), ("localhost", 8080));
+        assert_eq!(
+            (spec.target_host.as_str(), spec.target_port),
+            ("127.0.0.1", 3000)
+        );
+        assert_eq!(parse_remote_forward("*:80:web:3000").unwrap().bind, "*");
+        for bad in ["8080", "8080:web", "0:web:80", ":8080:web:80"] {
+            assert!(parse_remote_forward(bad).is_err(), "{bad} must be rejected");
+        }
+
+        let edit = |argv: &[&str]| parse_str(argv);
+        let Command::Edit { fields, .. } = edit(&["edit", "x", "-R", "8080:web:3000"])
+            .expect("edit")
+            .command
+        else {
+            panic!("expected edit");
+        };
+        assert_eq!(fields.direction, Some(ForwardDirection::Remote));
+        assert_eq!(fields.remote_port, Some(8080));
+        assert_eq!(fields.local_bind_address.as_deref(), Some("web"));
+        assert_eq!(fields.local_port, Some(3000));
+        assert!(edit(&["edit", "x", "-R", "1:a:2", "-L", "1:a:2"]).is_err());
     }
 }

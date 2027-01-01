@@ -13,14 +13,20 @@ use std::time::Duration;
 
 use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use crate::cli::protocol::host_port;
 use crate::error::AppError;
-use crate::state::models::{ForwardConfig, HostKeyMismatch, HostKeyPin, HostKeySource};
+use crate::state::models::{
+    ForwardConfig, ForwardDirection, HostKeyMismatch, HostKeyPin, HostKeySource,
+};
 use crate::state::AppState;
 
 /// Connect timeout (spec 03 §1).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the server may take to answer a `tcpip-forward` request (§25).
+const REMOTE_LISTEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// Auth timeout (spec 03 §1).
 const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -28,11 +34,32 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 /// the generic `ClientHandler` everywhere.
 pub type Session = Handle<ClientHandler>;
 
-/// Client-side session handler. Its only job is the host-key check
-/// (spec 03 §23): see [`decide`] for the policy.
+/// Client-side session handler: the host-key check (spec 03 §23, see
+/// [`decide`] for the policy) and, for a reverse tunnel, taking in the
+/// connections the server forwards to us (§25).
 pub struct ClientHandler {
     verifier: HostKeyVerifier,
+    /// `None` for a local forward: every server-opened channel is refused.
+    remote: Option<RemoteSink>,
 }
+
+/// A connection accepted by the server's listener, waiting for us to reach the
+/// local target. Dropping it refuses the channel.
+pub struct RemoteConn {
+    pub channel: russh::Channel<client::Msg>,
+    pub reply: client::ChannelOpenHandle,
+}
+
+/// Where [`ClientHandler`] hands over incoming reverse-tunnel connections.
+struct RemoteSink {
+    /// The server port we asked for; a channel for any other is refused.
+    port: u32,
+    tx: mpsc::Sender<RemoteConn>,
+}
+
+/// Forwarded connections that may wait for the supervisor to pick them up. It
+/// only spawns a task per connection, so this fills up only under a flood.
+const REMOTE_QUEUE: usize = 128;
 
 impl client::Handler for ClientHandler {
     type Error = russh::Error;
@@ -54,6 +81,35 @@ impl client::Handler for ClientHandler {
 
     // `check_server_key_rekey` keeps russh's default: a rekey must present the
     // key accepted above, otherwise the connection closes.
+
+    /// Runs on the session loop, so it only queues: connecting to the local
+    /// target here would stall every other channel. Every other
+    /// `server_channel_open_*` keeps russh's default, which refuses.
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        match &self.remote {
+            // The address is not compared: servers may echo it rewritten.
+            Some(sink) if sink.port == connected_port => {
+                if sink.tx.try_send(RemoteConn { channel, reply }).is_err() {
+                    tracing::warn!("reverse-tunnel connection refused: too many waiting");
+                }
+            }
+            _ => tracing::warn!(
+                connected_address,
+                connected_port,
+                "server opened a forwarded channel nobody asked for; refused"
+            ),
+        }
+        Ok(())
+    }
 }
 
 /// Host-key verification for one connection attempt (spec 03 §23).
@@ -314,20 +370,34 @@ pub fn build_config(cfg: &ForwardConfig) -> client::Config {
 
 /// SSH-connect with a 15s timeout (spec 03 §1 step 2), verifying the server's
 /// host key (§23). Returns the session handle and the key the server presented
-/// (for trust-on-first-use pinning); the caller authenticates next.
-pub async fn connect(cfg: &ForwardConfig) -> Result<(Session, HostKeyPin), ConnectError> {
+/// (for trust-on-first-use pinning); the caller authenticates next. For a
+/// reverse tunnel the receiver yields its connections once
+/// [`request_remote_listener`] succeeded.
+pub async fn connect(
+    cfg: &ForwardConfig,
+) -> Result<(Session, HostKeyPin, Option<mpsc::Receiver<RemoteConn>>), ConnectError> {
     let config = Arc::new(build_config(cfg));
     let addr = (cfg.ssh_host.as_str(), cfg.ssh_port);
     let verifier = HostKeyVerifier::new(cfg, default_known_hosts_path());
     let outcome = verifier.outcome_slot();
+    let (remote, incoming) = match cfg.direction {
+        ForwardDirection::Local => (None, None),
+        ForwardDirection::Remote => {
+            let (tx, rx) = mpsc::channel(REMOTE_QUEUE);
+            let port = u32::from(cfg.remote_port);
+            (Some(RemoteSink { port, tx }), Some(rx))
+        }
+    };
     let result = timeout(
         CONNECT_TIMEOUT,
-        client::connect(config, addr, ClientHandler { verifier }),
+        client::connect(config, addr, ClientHandler { verifier, remote }),
     )
     .await;
     let verdict = outcome.lock().ok().and_then(|g| g.clone());
     match (result, verdict) {
-        (Ok(Ok(session)), Some(HostKeyOutcome::Accepted(presented))) => Ok((session, presented)),
+        (Ok(Ok(session)), Some(HostKeyOutcome::Accepted(presented))) => {
+            Ok((session, presented, incoming))
+        }
         (Ok(Ok(_)), _) => Err(ConnectError::Other(AppError::Ssh(
             "connect succeeded without a host-key check".into(),
         ))),
@@ -340,6 +410,43 @@ pub async fn connect(cfg: &ForwardConfig) -> Result<(Session, HostKeyPin), Conne
         (Err(_), _) => Err(ConnectError::Other(AppError::Connection(
             "SSH connect timed out after 15s".into(),
         ))),
+    }
+}
+
+/// Ask the server to listen for a reverse tunnel (`tcpip-forward`, spec 03
+/// §25). Call after authentication.
+pub async fn request_remote_listener(
+    session: &Session,
+    cfg: &ForwardConfig,
+) -> Result<(), AppError> {
+    let bind = remote_bind_address(&cfg.remote_host)?;
+    let listen = host_port(&cfg.remote_host, cfg.remote_port);
+    let request = session.tcpip_forward(bind, u32::from(cfg.remote_port));
+    match timeout(REMOTE_LISTEN_TIMEOUT, request).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(russh::Error::RequestDenied)) => Err(AppError::Connection(format!(
+            "the SSH server refused to listen on {listen}: the port may be in use there, or \
+             its sshd does not allow remote forwarding"
+        ))),
+        Ok(Err(e)) => Err(AppError::Ssh(format!(
+            "remote forwarding on {listen} failed: {e}"
+        ))),
+        Err(_) => Err(AppError::Connection(format!(
+            "the SSH server did not answer the request to listen on {listen} (15s)"
+        ))),
+    }
+}
+
+/// The bind address as sent on the wire. `*` is the empty string there (every
+/// interface, RFC 4254 §7.1), so a blank one is refused rather than silently
+/// exposing the tunnel.
+fn remote_bind_address(host: &str) -> Result<&str, AppError> {
+    match host.trim() {
+        "" => Err(AppError::InvalidInput(
+            "the reverse tunnel has no server bind address".into(),
+        )),
+        "*" => Ok(""),
+        host => Ok(host),
     }
 }
 
@@ -479,6 +586,7 @@ mod tests {
         ForwardConfig {
             id: "t".into(),
             name: "t".into(),
+            direction: Default::default(),
             ssh_host: "h".into(),
             ssh_port: 22,
             ssh_username: "u".into(),
@@ -689,5 +797,15 @@ mod tests {
         let msg = describe_mismatch("bastion", 22, &m);
         assert!(msg.contains("SHA256:old") && msg.contains("SHA256:new"));
         assert!(msg.contains("intercepting"));
+    }
+
+    #[test]
+    fn blank_server_bind_address_is_refused_not_a_wildcard() {
+        assert!(matches!(
+            remote_bind_address("  "),
+            Err(AppError::InvalidInput(_))
+        ));
+        assert_eq!(remote_bind_address("*").unwrap(), "");
+        assert_eq!(remote_bind_address("localhost").unwrap(), "localhost");
     }
 }

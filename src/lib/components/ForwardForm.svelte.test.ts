@@ -142,6 +142,7 @@ describe("ForwardForm — host key pin", () => {
     sshUsername: "deploy",
     identityFilePath: "~/.ssh/id_ed25519",
     hasStoredPassword: false,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 5432,
     remoteHost: "10.0.4.12",
@@ -330,6 +331,7 @@ describe("ForwardForm — variables (spec 03 §24)", () => {
     sshUsername: "{{DB_USER}}",
     identityFilePath: null,
     hasStoredPassword: false,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort: 5433,
     remoteHost: "10.0.4.13",
@@ -528,5 +530,176 @@ describe("ForwardForm — variables (spec 03 §24)", () => {
     );
     expect(field).toHaveValue("{{DB_USER}}-admin");
     await waitFor(() => expect(field).toHaveFocus());
+  });
+});
+
+describe("ForwardForm — direction (spec 03 §25)", () => {
+  const REVERSE: ForwardConfig = {
+    id: "fwd-r",
+    name: "Webhook",
+    sshHost: "bastion.example.com",
+    sshPort: 22,
+    sshUsername: "deploy",
+    identityFilePath: "~/.ssh/id_ed25519",
+    hasStoredPassword: false,
+    direction: "remote",
+    localBindAddress: "127.0.0.1",
+    localPort: 3000,
+    remoteHost: "localhost",
+    remotePort: 8080,
+    keepAliveIntervalSec: 30,
+    keepAliveMaxCount: 5,
+    groupId: null,
+    tags: [],
+    hostKey: null,
+    passwordVariable: null,
+  };
+  const pick = (name: RegExp) =>
+    fireEvent.click(screen.getByRole("radio", { name }));
+  const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name);
+  const add = () =>
+    render(ForwardForm, { props: { mode: "add", onClose: vi.fn() } });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    forwards.set([]);
+  });
+
+  it("starts local and submits that", async () => {
+    add();
+    expect(screen.getByRole("radio", { name: /local/i })).toBeChecked();
+    await fillValid();
+    await fireEvent.click(saveButton());
+    expect(createForward).toHaveBeenCalledWith(
+      expect.objectContaining({ direction: "local", remoteHost: "10.0.4.12" }),
+    );
+  });
+
+  it("submits a reverse tunnel with each side in its own fields", async () => {
+    add();
+    await type(/^name$/i, "Webhook");
+    await type(/^host$/i, "bastion.example.com");
+    await type(/^username$/i, "deploy");
+    await type(/^password$/i, "s3cret");
+    await pick(/reverse/i);
+    await type(/^server port$/i, "8080");
+    await type(/^target port$/i, "3000");
+    await fireEvent.click(saveButton());
+    expect(createForward).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direction: "remote",
+        remoteHost: "localhost",
+        remotePort: 8080,
+        localBindAddress: "127.0.0.1",
+        localPort: 3000,
+      }),
+    );
+  });
+
+  it("puts the listener before the target in both directions", async () => {
+    add();
+    const order = () =>
+      [...document.querySelectorAll(".forwarding input")].map((i) =>
+        i.getAttribute("aria-label"),
+      );
+    expect(order()).toEqual([
+      "Local bind address",
+      "Local port",
+      "Remote host",
+      "Remote port",
+    ]);
+    await pick(/reverse/i);
+    expect(order()).toEqual([
+      "Server bind address",
+      "Server port",
+      "Target host",
+      "Target port",
+    ]);
+    expect(
+      screen.getByRole("group", { name: "SSH server listens on" }),
+    ).toContainElement(field("Server port"));
+  });
+
+  it("fills a blank bind address, and takes that default back", async () => {
+    const onClose = vi.fn();
+    render(ForwardForm, { props: { mode: "add", onClose } });
+    await pick(/reverse/i);
+    expect(field("Server bind address")).toHaveValue("localhost");
+    await pick(/local/i);
+    expect(field("Remote host")).toHaveValue("");
+    // Back to where it started, so nothing to discard.
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps every typed value across switches", async () => {
+    add();
+    await type(/^remote host$/i, "10.0.4.12");
+    await type(/^local port$/i, "3000");
+    await pick(/reverse/i);
+    expect(field("Server bind address")).toHaveValue("10.0.4.12");
+    expect(field("Target port")).toHaveValue(3000);
+    await type(/^server bind address$/i, "localhost");
+    await pick(/local/i);
+    // The same text as the default, but typed: it stays.
+    expect(field("Remote host")).toHaveValue("localhost");
+  });
+
+  it("explains GatewayPorts and warns when others could connect", async () => {
+    add();
+    expect(screen.queryByText("GatewayPorts")).toBeNull();
+    await pick(/reverse/i);
+    const bind = field("Server bind address");
+    expect(bind).toHaveAccessibleDescription(
+      /only the server itself can connect.*GatewayPorts.*loopback only/i,
+    );
+    await type(/^server bind address$/i, "0.0.0.0");
+    expect(bind).toHaveAccessibleDescription(
+      /other machines may be able to reach this port.*GatewayPorts.*loopback only/i,
+    );
+  });
+
+  it("uses the reverse field names in errors", async () => {
+    add();
+    await pick(/reverse/i);
+    await type(/^server bind address$/i, "");
+    await fireEvent.submit(document.querySelector("form")!);
+    expect(
+      await screen.findByText("Server bind address is required."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Target port must be between 1 and 65535."),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the direction when editing something else", async () => {
+    render(ForwardForm, {
+      props: { mode: "edit", forward: REVERSE, onClose: vi.fn() },
+    });
+    expect(screen.getByRole("radio", { name: /reverse/i })).toBeChecked();
+    await type(/^name$/i, "Renamed");
+    await fireEvent.click(
+      screen.getByRole("button", { name: /save changes/i }),
+    );
+    expect(updateForward).toHaveBeenCalledWith(
+      "fwd-r",
+      expect.objectContaining({
+        name: "Renamed",
+        direction: "remote",
+        remoteHost: "localhost",
+      }),
+    );
+  });
+
+  it("counts a direction change as an unsaved edit", async () => {
+    const onClose = vi.fn();
+    render(ForwardForm, { props: { mode: "edit", forward: REVERSE, onClose } });
+    const save = screen.getByRole("button", { name: /save changes/i });
+    expect(save).toBeDisabled();
+    await pick(/local/i);
+    expect(save).toBeEnabled();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText(/discard unsaved changes/i)).toBeInTheDocument();
   });
 });

@@ -24,7 +24,9 @@ use crate::error::AppError;
 use crate::ops::forwards::{self as ops, run_start_all, run_stop_all, runtime_or_default};
 use crate::ops::variables::Binding;
 use crate::ssh::engine;
-use crate::state::models::{ForwardConfig, ForwardInput, ForwardStatus, Variable, VariableInput};
+use crate::state::models::{
+    ForwardConfig, ForwardDirection, ForwardInput, ForwardStatus, Variable, VariableInput,
+};
 use crate::state::AppState;
 
 /// How long to wait for a supervisor handle to appear in the registry after
@@ -176,6 +178,7 @@ fn require_fields(fields: Option<ForwardFields>) -> Result<ForwardFields, AppErr
 fn default_input() -> ForwardInput {
     ForwardInput {
         name: String::new(),
+        direction: ForwardDirection::Local,
         ssh_host: String::new(),
         ssh_port: 22,
         ssh_username: String::new(),
@@ -207,6 +210,9 @@ pub(crate) fn apply_fields(mut input: ForwardInput, fields: ForwardFields) -> Fo
     }
     if let Some(v) = fields.name {
         input.name = v.trim().to_string();
+    }
+    if let Some(v) = fields.direction {
+        input.direction = v;
     }
     if let Some(v) = fields.ssh_host {
         input.ssh_host = v.trim().to_string();
@@ -263,11 +269,15 @@ pub(crate) fn validate_input(input: &ForwardInput) -> Result<(), AppError> {
     if input.ssh_username.trim().is_empty() {
         problems.push("SSH username is required");
     }
+    let (local_host, remote_host) = match input.direction {
+        ForwardDirection::Local => ("local bind address is required", "remote host is required"),
+        ForwardDirection::Remote => ("target host is required", "server bind address is required"),
+    };
     if input.local_bind_address.trim().is_empty() {
-        problems.push("local bind address is required");
+        problems.push(local_host);
     }
     if input.remote_host.trim().is_empty() {
-        problems.push("remote host is required");
+        problems.push(remote_host);
     }
     // u16 already caps at 65535; 0 is the only out-of-range value.
     if input.ssh_port == 0 {

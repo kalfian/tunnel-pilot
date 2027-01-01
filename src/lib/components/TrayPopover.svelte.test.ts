@@ -44,6 +44,7 @@ function mk(
     sshUsername: "deploy",
     identityFilePath: null,
     hasStoredPassword: false,
+    direction: "local",
     localBindAddress: "127.0.0.1",
     localPort,
     remoteHost: "10.0.4.12",
@@ -202,5 +203,28 @@ describe("TrayPopover — update header", () => {
     });
     render(TrayPopover);
     expect(screen.queryByText(/update available/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("TrayPopover — reverse tunnel (spec 03 §25)", () => {
+  it("shows the server port and says it is a reverse tunnel", () => {
+    seed();
+    forwards.set([
+      FORWARDS[0],
+      {
+        ...mk("r", "Webhook", 3000, null),
+        direction: "remote",
+        remoteHost: "localhost",
+        remotePort: 8080,
+      },
+    ]);
+    render(TrayPopover);
+    const row = screen.getByRole("button", {
+      name: "Connect Webhook, reverse tunnel on server port 8080",
+    });
+    expect(row).toHaveTextContent(/Reverse\s*:8080/);
+    expect(
+      screen.getByRole("button", { name: "Connect Postgres" }),
+    ).toHaveTextContent(/^\s*Postgres\s*:5432\s*$/);
   });
 });
