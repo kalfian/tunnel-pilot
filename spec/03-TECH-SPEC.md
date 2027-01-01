@@ -1689,6 +1689,9 @@ shared login is one change instead of an edit per forward.
      forward is never retried automatically either (`TeardownCtx.fatal`), so an unattended
      retry cannot trust a listener planted meanwhile; the user retries. Once pinned, the
      pin rules (§23) apply as usual.
+   - Every attempt dials with the forward's CURRENT credential source. Until v2.6 a running
+     supervisor kept the variable it was started with, so `set_forward_password` (which drops
+     the variable and needs no proof) followed by a retry sent the old secret.
    - Scope is the web session: someone replaying the owner's own session cookie is that
      session and can use its pending grant (≤ 2 min) or permit (≤ 10 min) — inherent to
      cookie sessions; protect the cookie with HTTPS (03 §22).
@@ -1765,8 +1768,8 @@ Requested in GitHub issue #5. A forward has a `direction` ([04 §1](04-DATA-MODE
    accepted it. A refusal (port in use, or `AllowTcpForwarding` off) is an ordinary failed
    attempt: it is retried with backoff. When the tunnel had been connected before, the server may still
    hold the port for the dead session (sshd keeps one for hours without
-   `ClientAliveInterval`), so once the normal retries are used up it keeps trying every 60 s;
-   "Retry" cuts that wait short.
+   `ClientAliveInterval`), so once the normal retries are used up it keeps trying every 60 s,
+   each time with a fresh set of normal retries; "Retry" cuts that wait short.
 3. **Bind address.** Default `localhost`. `*` is sent as the empty string (every interface).
    A blank address is refused, never sent: on the wire it would mean "every interface".
    sshd ignores a non-loopback bind address unless `GatewayPorts` allows it, and does not
@@ -1781,7 +1784,8 @@ Requested in GitHub issue #5. A forward has a `direction` ([04 §1](04-DATA-MODE
    `ResourceShortage`), and a target that accepts no data for 120 s is dropped, so whoever
    reaches the server port cannot use up this process's file descriptors.
    **Half-close** (both directions, `-L` too): EOF on one side is passed on and the other side
-   continues until it ends or is silent for 5 min.
+   continues until it ends or is silent for 5 min. The peer CLOSING the channel ends both
+   sides at once, even while the target keeps sending.
 6. **Conflicts.** Two reverse tunnels with the same SSH host and port, bind address and
    server port want one listener: connecting one disconnects the other, like two local
    forwards on one local port. A local and a remote forward never conflict.

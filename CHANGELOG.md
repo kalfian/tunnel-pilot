@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Updated the SSH library (russh) from 0.62.4 to 0.67.1. In the old version a malicious or compromised SSH server could make the app's memory grow without limit or freeze a tunnel's traffic.
+- Web UI: a signed-in web session could get a secret variable sent to a server whose host key was not pinned yet, without knowing the secret: give a tunnel whose first connection had failed its own password, then retry it. Every attempt now uses the tunnel's current password source.
 - If a server presents a different host key while a connection is being re-keyed, the connection is now closed.
 
 ## [2.5.0] - 2026-11-19

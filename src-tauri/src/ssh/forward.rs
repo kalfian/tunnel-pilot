@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use russh::ChannelOpenFailure;
+use russh::client::Msg;
+use russh::{Channel, ChannelMsg, ChannelOpenFailure};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore};
@@ -33,6 +34,10 @@ const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A reverse tunnel's target that takes no data for this long is given up on:
 /// its connection would otherwise hold a slot after the client is gone.
 const LOCAL_WRITE_STALL: Duration = Duration::from_secs(120);
+/// Most bytes moved in one write.
+const CHUNK: usize = 16 * 1024;
+/// Time for the session to take a channel's closing message.
+const CHANNEL_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a half-closed connection may stay silent.
 const HALF_CLOSED_IDLE: Duration = Duration::from_secs(300);
 /// Connections one reverse tunnel serves at a time. Whoever reaches the
@@ -148,8 +153,7 @@ pub fn spawn_forward_conn(
         fail.reset();
 
         let _guard = ActiveConnGuard::new(stats.clone());
-        let stream = channel.into_stream(); // AsyncRead + AsyncWrite
-        pipe_bidirectional(local, stream, &stats, &attempt_cancel, None).await;
+        pipe_bidirectional(local, channel, &stats, &attempt_cancel, None).await;
     });
 }
 
@@ -198,7 +202,7 @@ pub fn spawn_remote_conn(
         let _guard = ActiveConnGuard::new(stats.clone());
         pipe_bidirectional(
             local,
-            channel.into_stream(),
+            channel,
             &stats,
             &attempt_cancel,
             Some(LOCAL_WRITE_STALL),
@@ -209,100 +213,97 @@ pub fn spawn_remote_conn(
 
 /// Pump bytes both ways, counting up (local→remote) and down (remote→local).
 ///
-/// EOF on one side is only a half-close (`nc -N`, send-then-EOF protocols): the
-/// other direction keeps going until it ends too, or stays silent for
-/// [`HALF_CLOSED_IDLE`]. An I/O error or a cancelled attempt ends both.
+/// EOF on one side is only a half-close (`nc -N`, send-then-EOF protocols): it
+/// is passed on and the other direction keeps going until it ends too, or the
+/// connection stays silent for [`HALF_CLOSED_IDLE`]. The peer CLOSING the
+/// channel, an I/O error or a cancelled attempt ends both at once. That is why
+/// the channel is read as messages: a plain stream reports EOF and CLOSE alike,
+/// and writes to a closed channel are dropped without an error.
 /// `local_write_limit` bounds one write to the local socket.
-async fn pipe_bidirectional<S>(
+async fn pipe_bidirectional(
     local: TcpStream,
-    stream: S,
-    stats: &Arc<StatsInner>,
+    channel: Channel<Msg>,
+    stats: &StatsInner,
     attempt_cancel: &CancellationToken,
     local_write_limit: Option<Duration>,
-) where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let (mut local_r, mut local_w) = tokio::io::split(local);
-    let (mut stream_r, mut stream_w) = tokio::io::split(stream);
+) {
+    let (mut local_r, mut local_w) = local.into_split();
+    let (mut channel_r, channel_w) = channel.split();
     let moved = AtomicU64::new(0); // by this connection, either way
+    let remote_eof = CancellationToken::new();
+    let half_closed = CancellationToken::new();
 
-    let up = copy_counting(&mut local_r, &mut stream_w, &stats.bytes_up, &moved, None);
-    let down = copy_counting(
-        &mut stream_r,
-        &mut local_w,
-        &stats.bytes_down,
-        &moved,
-        local_write_limit,
-    );
-    let both = async {
-        tokio::pin!(up, down);
-        let (first, up_ended) = tokio::select! {
-            r = &mut up => (r, true),
-            r = &mut down => (r, false),
-        };
-        if first.is_err() {
-            return;
+    let up = async {
+        let mut writer = channel_w.make_writer();
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let n = match local_r.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => return,
+            };
+            if writer.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+            stats.bytes_up.fetch_add(n as u64, Ordering::Relaxed);
+            moved.fetch_add(n as u64, Ordering::Relaxed);
         }
-        if up_ended {
-            until_idle(down, &moved).await;
-        } else {
-            until_idle(up, &moved).await;
+        if channel_w.eof().await.is_ok() {
+            half_closed.cancel();
+            remote_eof.cancelled().await;
+        }
+    };
+    let down = async {
+        // `None` or `Close`: the peer is gone, whatever `up` is doing.
+        while let Some(msg) = channel_r.wait().await {
+            match msg {
+                // Queued data arrives merged, so write it in bounded pieces.
+                ChannelMsg::Data { data } => {
+                    for piece in data.chunks(CHUNK) {
+                        let write = local_w.write_all(piece);
+                        let written = match local_write_limit {
+                            Some(limit) => timeout(limit, write)
+                                .await
+                                .unwrap_or_else(|e| Err(e.into())),
+                            None => write.await,
+                        };
+                        if written.is_err() {
+                            return;
+                        }
+                        let n = piece.len() as u64;
+                        stats.bytes_down.fetch_add(n, Ordering::Relaxed);
+                        moved.fetch_add(n, Ordering::Relaxed);
+                    }
+                }
+                ChannelMsg::Eof => {
+                    let _ = local_w.shutdown().await;
+                    half_closed.cancel();
+                    remote_eof.cancel();
+                }
+                ChannelMsg::Close => return,
+                _ => {}
+            }
+        }
+    };
+    let idle = async {
+        half_closed.cancelled().await;
+        loop {
+            let before = moved.load(Ordering::Relaxed);
+            tokio::time::sleep(HALF_CLOSED_IDLE).await;
+            if moved.load(Ordering::Relaxed) == before {
+                return;
+            }
         }
     };
     tokio::select! {
-        _ = both => {}
+        _ = up => {}
+        _ = down => {}
+        _ = idle => {}
         _ = attempt_cancel.cancelled() => {}
     }
-    // On exit the split halves drop, closing both sides.
-}
-
-/// Drive the remaining direction of a half-closed connection until it ends or
-/// moves nothing for [`HALF_CLOSED_IDLE`].
-async fn until_idle<F>(rest: F, moved: &AtomicU64)
-where
-    F: std::future::Future<Output = std::io::Result<()>>,
-{
-    tokio::pin!(rest);
-    loop {
-        let before = moved.load(Ordering::Relaxed);
-        if timeout(HALF_CLOSED_IDLE, &mut rest).await.is_ok() {
-            return;
-        }
-        if moved.load(Ordering::Relaxed) == before {
-            return;
-        }
-    }
-}
-
-/// Copy `reader → writer`, adding each chunk's length to `counter` and `moved`.
-/// Returns on EOF (n == 0), after passing it on, or on the first I/O error. A
-/// write slower than `write_limit` counts as one.
-async fn copy_counting<R, W>(
-    reader: &mut R,
-    writer: &mut W,
-    counter: &AtomicU64,
-    moved: &AtomicU64,
-    write_limit: Option<Duration>,
-) -> std::io::Result<()>
-where
-    R: tokio::io::AsyncRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
-{
-    let mut buf = vec![0u8; 16 * 1024];
-    loop {
-        let n = reader.read(&mut buf).await?;
-        if n == 0 {
-            let _ = writer.shutdown().await;
-            return Ok(());
-        }
-        let write = writer.write_all(&buf[..n]);
-        match write_limit {
-            Some(limit) => timeout(limit, write).await??,
-            None => write.await?,
-        }
-        counter.fetch_add(n as u64, Ordering::Relaxed);
-        moved.fetch_add(n as u64, Ordering::Relaxed);
-    }
+    // Dropping the halves does not close the channel. Bounded, because a wedged
+    // session may not take the message.
+    let _ = timeout(CHANNEL_CLOSE_TIMEOUT, channel_w.close()).await;
 }
 
 #[cfg(test)]

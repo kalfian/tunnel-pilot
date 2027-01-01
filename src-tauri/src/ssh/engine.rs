@@ -345,15 +345,18 @@ async fn supervise(
         // Fresh per-attempt failure signal (counter + notify) — F27a/F30.
         let fail = ForwardFailSignal::new();
 
-        // The host-key pin changes while this supervisor lives (first-use pin,
-        // trust, forget), so every attempt — reconnects included — verifies
-        // against the CURRENT pin, never the one captured at spawn (spec 03 §23).
-        // Other fields cannot change underneath: an edit restarts the tunnel.
+        // The host-key pin (first-use pin, trust, forget) and the credential
+        // source (`set_forward_password` drops a password variable) change while
+        // this supervisor lives, so every attempt — reconnects included — uses
+        // the CURRENT ones, never those captured at spawn: a stale pin would
+        // accept any key (spec 03 §23), and a stale variable would send a secret
+        // that the web's dial permission no longer sees (§24). Other fields
+        // cannot change underneath: an edit restarts the tunnel.
+        let current = state.get_config(&id).unwrap_or_else(|| (*base_cfg).clone());
         let cfg = Arc::new(ForwardConfig {
-            host_key: state
-                .get_config(&id)
-                .map(|c| c.host_key)
-                .unwrap_or_else(|| base_cfg.host_key.clone()),
+            host_key: current.host_key,
+            password_variable: current.password_variable,
+            has_stored_password: current.has_stored_password,
             ..(*base_cfg).clone()
         });
 
@@ -406,8 +409,12 @@ async fn supervise(
                 let fatal = matches!(e, AppError::HostKeyMismatch(_) | AppError::InvalidInput(_))
                     || crate::ops::variables::sends_secret_unpinned(
                         &state,
-                        // The attempt may have pinned the key before failing.
-                        &state.get_config(&id).unwrap_or_else(|| (*cfg).clone()),
+                        // What THIS attempt sent, against the pin as it is now
+                        // (the attempt may have pinned the key before failing).
+                        &ForwardConfig {
+                            host_key: state.get_config(&id).and_then(|c| c.host_key),
+                            ..(*cfg).clone()
+                        },
                     );
                 match handle_teardown(
                     TeardownCtx {
@@ -893,6 +900,9 @@ async fn handle_teardown(
         }
         if !retries_left {
             // Patient wait: long enough that "Retry" must be able to cut it short.
+            // The refusal came from a reachable server, so what fails next gets a
+            // fresh retry budget: a network blip must not end the waiting.
+            *reconnect_attempt = 0;
             let wait = tokio::time::sleep(LISTEN_RETRY_DELAY);
             tokio::pin!(wait);
             loop {

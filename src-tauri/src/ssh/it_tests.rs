@@ -85,6 +85,8 @@ struct TestServerHandler {
     /// Added to the port a reverse-tunnel channel claims to come from; non-zero
     /// is a server opening channels for a port nobody asked for.
     remote_port_offset: Arc<AtomicU32>,
+    /// Every password a client sent.
+    passwords: Arc<Mutex<Vec<String>>>,
     /// Dropped with the handler, i.e. when the session ends.
     alive: Arc<()>,
 }
@@ -140,8 +142,9 @@ impl russh::server::Handler for TestServerHandler {
     async fn auth_password(
         &mut self,
         _user: &str,
-        _password: &str,
+        password: &str,
     ) -> Result<russh::server::Auth, Self::Error> {
+        self.passwords.lock().unwrap().push(password.to_string());
         Ok(russh::server::Auth::Accept)
     }
 
@@ -195,6 +198,7 @@ struct TestSsh {
     reject: Arc<AtomicBool>,
     hang: Arc<AtomicBool>,
     remote_port_offset: Arc<AtomicU32>,
+    passwords: Arc<Mutex<Vec<String>>>,
     accept_cancel: CancellationToken,
     handles: Arc<Mutex<Vec<russh::server::Handle>>>,
 }
@@ -255,6 +259,7 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
     let reject = Arc::new(AtomicBool::new(opts.reject_channels));
     let hang = Arc::new(AtomicBool::new(opts.hang_session_channel));
     let remote_port_offset = Arc::new(AtomicU32::new(0));
+    let passwords: Arc<Mutex<Vec<String>>> = Arc::default();
     let accept_cancel = CancellationToken::new();
     let handles: Arc<Mutex<Vec<russh::server::Handle>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -262,6 +267,7 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
     let reject_c = reject.clone();
     let hang_c = hang.clone();
     let offset_c = remote_port_offset.clone();
+    let passwords_c = passwords.clone();
     let cancel_c = accept_cancel.clone();
     let handles_c = handles.clone();
     tokio::spawn(async move {
@@ -275,6 +281,7 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
                         reject_channels: reject_c.clone(),
                         hang_session_channel: hang_c.clone(),
                         remote_port_offset: offset_c.clone(),
+                        passwords: passwords_c.clone(),
                         alive: Arc::new(()),
                     };
                     let handles_inner = handles_c.clone();
@@ -294,6 +301,7 @@ async fn start_ssh_server(opts: StartOpts) -> TestSsh {
         reject,
         hang,
         remote_port_offset,
+        passwords,
         accept_cancel,
         handles,
     }
@@ -1724,11 +1732,10 @@ async fn reverse_tunnel_caps_its_connections() {
 
 #[tokio::test]
 async fn port_held_after_a_drop_is_retried_past_the_limit() {
-    use crate::state::models::ForwardStatus;
     let echo = start_echo_target().await;
     let ssh = start_ssh_server(StartOpts::default()).await;
     let server_port = free_port().await;
-    let state = make_state(true, 0); // no retries at all
+    let state = make_state(true, 1);
     start_tunnel(
         &state,
         remote_config("rev", server_port, ssh.port, echo.port),
@@ -1753,8 +1760,6 @@ async fn port_held_after_a_drop_is_retried_past_the_limit() {
         ..Default::default()
     })
     .await;
-    assert!(wait_status(&state, "rev", ForwardStatus::Error, Duration::from_secs(5)).await);
-    engine::retry_forward(&state, "rev").await.unwrap();
     let refused = |s: &Arc<AppState>| {
         s.registry
             .runtime("rev")
@@ -1769,12 +1774,160 @@ async fn port_held_after_a_drop_is_retried_past_the_limit() {
     }
     assert!(refused(&state));
 
-    // Waiting for the slow retry; "Retry" cuts it short once the port is free.
+    // Let it use up the normal retry (1 s) and reach the slow one.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(refused(&state));
+
+    // "Retry" cuts the slow wait short. That attempt finds the server gone: an
+    // ordinary failure, which must still have a retry left to recover with.
     drop(held);
+    let fixed_port = Some(ssh.port);
+    ssh.kill().await;
     engine::retry_forward(&state, "rev").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ssh = start_ssh_server(StartOpts {
+        fixed_port,
+        ..Default::default()
+    })
+    .await;
     assert!(connected(&state, "rev").await);
     engine::disconnect_forward(&state, "rev", true)
         .await
         .unwrap();
+    ssh.kill().await;
+}
+
+#[tokio::test]
+async fn closed_clients_free_their_slot_while_the_target_keeps_sending() {
+    // A server-sent-events style target: never stops, ignores the peer's EOF.
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_port = target.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = target.accept().await {
+            tokio::spawn(async move {
+                while sock.write_all(b".").await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+        }
+    });
+    let ssh = start_ssh_server(StartOpts::default()).await;
+    let state = make_state(false, 0);
+    let (server_port, local_port) = (free_port().await, free_port().await);
+    start_tunnel(
+        &state,
+        remote_config("rev", server_port, ssh.port, target_port),
+    )
+    .await;
+    start_tunnel(
+        &state,
+        base_config("fwd", local_port, ssh.port, target_port),
+    )
+    .await;
+    assert!(connected(&state, "rev").await && connected(&state, "fwd").await);
+
+    for (id, port) in [("rev", server_port), ("fwd", local_port)] {
+        let active = || {
+            let runtime = state.registry.runtime(id).unwrap();
+            runtime.stats.active_connections
+        };
+        let mut clients = Vec::new();
+        for _ in 0..10 {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            c.read_exact(&mut [0u8; 1]).await.unwrap();
+            clients.push(c);
+        }
+        assert_eq!(active(), 10, "{id}");
+        drop(clients);
+        for _ in 0..60 {
+            if active() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(active(), 0, "{id}: connections outlived their clients");
+        engine::disconnect_forward(&state, id, true).await.unwrap();
+    }
+    ssh.kill().await;
+}
+
+/// A forward whose password is the secret variable `PW`, never connected.
+async fn add_secret_forward(state: &Arc<AppState>, ssh_port: u16) {
+    use crate::ops::variables::Binding;
+    use crate::state::models::VariableInput;
+    crate::ops::variables::save(
+        state,
+        VariableInput {
+            name: "PW".into(),
+            secret: true,
+            value: Some("the-secret".into()),
+        },
+    )
+    .await
+    .unwrap();
+    let mut cfg = base_config("s", free_port().await, ssh_port, 1);
+    cfg.password_variable = Some("PW".into());
+    let input = crate::ops::forwards::input_from_config(&cfg);
+    crate::ops::forwards::create_as(state, input, Binding::BindAfterSave)
+        .await
+        .unwrap();
+}
+
+/// Spec 03 §24: once a forward has a password of its own, a retry (which the
+/// web then allows without a proof) must not send the old variable's secret.
+#[tokio::test]
+async fn retry_after_set_password_never_sends_the_old_variable() {
+    use crate::state::models::ForwardStatus;
+    let port = free_port().await;
+    let state = make_state(false, 0);
+    add_secret_forward(&state, port).await;
+    let id = state.configs_snapshot()[0].id.clone();
+    engine::connect_forward(&state, &id).await.unwrap();
+    assert!(wait_status(&state, &id, ForwardStatus::Error, Duration::from_secs(5)).await);
+
+    crate::ops::forwards::set_password(&state, &id, "own".into())
+        .await
+        .unwrap();
+    let ssh = start_ssh_server(StartOpts {
+        fixed_port: Some(port),
+        ..Default::default()
+    })
+    .await;
+    engine::retry_forward(&state, &id).await.unwrap();
+    assert!(connected(&state, &id).await);
+    assert_eq!(*ssh.passwords.lock().unwrap(), ["own"]);
+    engine::disconnect_forward(&state, &id, true).await.unwrap();
+    ssh.kill().await;
+}
+
+/// The same change made while the first dial is in flight: that attempt carried
+/// the secret to an unpinned server, so nothing may be retried unattended.
+#[tokio::test]
+async fn set_password_during_a_first_dial_does_not_unlock_auto_retry() {
+    use crate::state::models::ForwardStatus;
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let state = make_state(true, 5);
+    add_secret_forward(&state, port).await;
+    let id = state.configs_snapshot()[0].id.clone();
+    engine::connect_forward(&state, &id).await.unwrap();
+    let (sock, _) = silent.accept().await.unwrap();
+    crate::ops::forwards::set_password(&state, &id, "own".into())
+        .await
+        .unwrap();
+    drop((sock, silent));
+    assert!(wait_status(&state, &id, ForwardStatus::Error, Duration::from_secs(5)).await);
+
+    let ssh = start_ssh_server(StartOpts {
+        fixed_port: Some(port),
+        ..Default::default()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        ssh.passwords.lock().unwrap().is_empty(),
+        "no unattended dial"
+    );
+    engine::disconnect_forward(&state, &id, true).await.unwrap();
     ssh.kill().await;
 }
