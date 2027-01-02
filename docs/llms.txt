@@ -27,8 +27,10 @@ Tunnel Pilot replaces repeated `ssh -L` commands with saved forwards that can be
 - Command: `tunnel-pilot`
 - What: a tray / menu-bar app with a window; idles in roughly 15–30 MB of RAM (Rust + Tauri)
 - Platforms: macOS, Windows, Linux
-- Install (macOS / Linux / WSL): `curl -fsSL https://kalfian.github.io/tunnel-pilot/install.sh | bash`
-- Install (Windows): `powershell -ExecutionPolicy Bypass -c "irm https://kalfian.github.io/tunnel-pilot/install.ps1 | iex"`
+- Install, recommended (macOS / Linux / WSL): `curl -fsSL https://kalfian.github.io/tunnel-pilot/install.sh | bash`
+- Install, recommended (Windows): `powershell -ExecutionPolicy Bypass -c "irm https://kalfian.github.io/tunnel-pilot/install.ps1 | iex"`
+- Or download a file (.dmg, .exe, .AppImage, .deb, .rpm): https://kalfian.github.io/tunnel-pilot/#download
+- macOS first launch (.dmg download): the app is not notarized by Apple, so macOS shows "Tunnel Pilot.app" Not Opened. macOS 15 and later: click Done, then System Settings → Privacy & Security → Open Anyway (available for about an hour). macOS 14 and earlier: right-click → Open. The install command avoids the dialog by removing the macOS quarantine flag, which skips this Apple check
 - Uninstall (macOS / Linux): `curl -fsSL https://kalfian.github.io/tunnel-pilot/uninstall.sh | bash` (keeps forwards and settings; add `-s -- --purge` to delete them and the stored passwords)
 - Updates: automatic, cryptographically signed and verified with minisign
 - Launch at login; the window can stay closed while tunnels run from the tray

@@ -131,7 +131,7 @@
             "name": "Is Tunnel Pilot safe?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Passwords live in your OS keychain (macOS Keychain, Windows Credential Manager, Secret Service) and never go into backups. Each SSH server’s host key is pinned on the first connection, ~/.ssh/known_hosts is honoured read-only, and a changed key is refused until you verify and trust it. Updates are signed and verified with minisign. The installer itself is not code-signed, because signing certificates cost money this open-source project doesn’t have, so your OS warns on first launch: on macOS right-click the app and choose Open; on Windows click More info, then Run anyway."
+              "text": "Passwords live in your OS keychain (macOS Keychain, Windows Credential Manager, Secret Service) and never go into backups. Each SSH server’s host key is pinned on the first connection, ~/.ssh/known_hosts is honoured read-only, and a changed key is refused until you verify and trust it. Updates are signed and verified with minisign. The installer itself is not code-signed or notarized by Apple, because signing certificates cost money this open-source project doesn’t have, so your OS warns on first launch. On macOS 15 and later, open the app once and click Done, then click Open Anyway in System Settings, under Privacy & Security; on macOS 14 and earlier, right-click the app and choose Open. On Windows, click More info, then Run anyway."
             }
           },
           {
@@ -274,7 +274,7 @@
             "@type": "HowToStep",
             "position": 1,
             "name": "Install Tunnel Pilot",
-            "text": "Download it for macOS, Windows or Linux from the download section, or install it with one command. It is free and open source.",
+            "text": "Install it on macOS, Windows or Linux with one command from the install section, or download a file there. It is free and open source.",
             "url": "https://kalfian.github.io/tunnel-pilot/#howto-step-1"
           },
           {
@@ -317,6 +317,9 @@
     .bar-fill.v1 { width:100% !important; } .bar-fill.v2 { width:16% !important; }
     .hero h1, .hero .lede, .hero .hero-note, .hero .cta-row, .hero .hero-meta, .hero-figure { animation:none !important; }
     .zoom-hint { display:none !important; }
+    /* no tabs or copy buttons: show every platform's steps */
+    .install-tabs, .copy-btn, .js-copy { display:none !important; }
+    .install-panel[hidden], .panel-os { display:block !important; }
   </style></noscript>
 
   <script>
@@ -625,15 +628,22 @@
 
     /* ---------- Download ---------- */
     .dl-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:var(--sp-4); margin-bottom:var(--sp-6); }
-    .dl-card { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-md); padding:var(--sp-6); display:flex; flex-direction:column; transition:border-color var(--dur-fast), transform var(--dur-base) var(--ease-standard), box-shadow var(--dur-base) var(--ease-standard); }
+    .dl-card { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-md); padding:var(--sp-5); display:flex; flex-direction:column; transition:border-color var(--dur-fast), transform var(--dur-base) var(--ease-standard), box-shadow var(--dur-base) var(--ease-standard); }
     .dl-card:hover { border-color:var(--border-strong); transform:translateY(-3px); box-shadow:var(--shadow-2); }
-    .dl-card.detected { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-subtle); }
+    .dl-card.detected { border-color:var(--border-strong); }
     .dl-os { display:flex; align-items:center; gap:var(--sp-3); }
-    .dl-os .icon { width:22px; height:22px; color:var(--text); }
-    .dl-os h3 { font-size:16px; font-weight:700; }
-    .dl-badge { font-size:10px; font-weight:600; color:var(--accent-text); background:var(--accent-subtle); border-radius:var(--radius-xs); padding:1px var(--sp-2); margin-left:auto; }
-    .dl-formats { font-family:var(--font-mono); font-size:12px; color:var(--text-2); margin:var(--sp-4) 0 var(--sp-6); }
+    .dl-os .icon { width:18px; height:18px; color:var(--text); }
+    .dl-os h4 { font-size:14px; font-weight:600; }
+    .dl-badge { font-size:10px; font-weight:600; color:var(--link-on-bg); background:var(--accent-subtle); border-radius:var(--radius-xs); padding:1px var(--sp-2); margin-left:auto; }
+    .dl-formats { font-family:var(--font-mono); font-size:12px; color:var(--text-2); margin:var(--sp-3) 0 var(--sp-5); }
+    .dl-formats a { color:var(--accent-text); text-decoration:underline; text-underline-offset:3px; padding:var(--sp-1) 0; position:relative; }
+    @media (pointer:coarse) { .dl-formats a::after { content:""; position:absolute; inset:calc(var(--sp-5) * -1) calc(var(--sp-3) * -1); } } /* finger-sized hit area, same look */
     .dl-card .btn { width:100%; justify-content:center; margin-top:auto; }
+    .dl-first { font-size:12.5px; color:var(--text-2); margin-top:var(--sp-4); }
+    .dl-first a { text-decoration:underline; text-underline-offset:2px; position:relative; }
+    @media (pointer:coarse) { .dl-first a::after { content:""; position:absolute; inset:calc(var(--sp-4) * -1) calc(var(--sp-3) * -1) calc(var(--sp-5) * -1); } }
+    /* Shared rows keep the buttons level even when one card's hint wraps. */
+    @supports (grid-template-rows:subgrid) { .dl-card { display:grid; grid-row:span 4; grid-template-rows:subgrid; row-gap:0; } }
 
     .install-cmd, .cli-code { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-sm); padding:var(--sp-4) var(--sp-5); max-width:100%; }
     .install-cmd { display:flex; align-items:center; gap:var(--sp-4); }
@@ -646,13 +656,31 @@
     .copy-btn:hover { color:var(--text); background:var(--hover); }
     .copy-btn:active { background:var(--active); }
     .install-tabs { display:flex; flex-wrap:wrap; gap:var(--sp-2); margin-bottom:var(--sp-4); }
+    .install-box { max-width:800px; margin:0 auto; }
+    /* The recommended path: the one primary button in this section. */
+    .install-main { background:var(--bg); border-color:var(--border-strong); padding:var(--sp-5); }
+    .install-main code { font-size:14px; }
+    .install-main .copy-btn { min-width:158px; min-height:40px; margin:0; padding:0 var(--sp-5); justify-content:center; font-size:14px; border-radius:var(--radius-sm); background:var(--accent-solid); color:var(--on-accent-btn); }
+    .install-main .copy-btn:hover { background:var(--accent-hover); color:var(--on-accent-btn); }
+    .install-main .copy-btn:active { background:var(--accent-active); }
+    .install-main .copy-btn .icon { color:currentColor; }
+    .panel-os { display:none; font-size:16px; margin:var(--sp-7) 0 var(--sp-4); } /* shown when the tabs can't work (no JS) */
+    .how-list { list-style:none; counter-reset:how; margin:var(--sp-6) 0 0; display:flex; flex-direction:column; gap:var(--sp-4); }
+    .how-list li { counter-increment:how; position:relative; padding-left:calc(24px + var(--sp-4)); font-size:14.5px; line-height:1.65; color:var(--text-2); }
+    .how-list li::before { content:counter(how); position:absolute; left:0; top:0; width:24px; height:24px; border-radius:var(--radius-full); background:var(--surface); border:1px solid var(--border-strong); color:var(--accent-text); font-family:var(--font-mono); font-size:12px; font-weight:700; line-height:1; display:flex; align-items:center; justify-content:center; }
+    .how-list strong, .install-note strong { color:var(--text); font-weight:600; }
+    .how-list kbd { font-family:inherit; font-size:0.9em; color:var(--text); background:var(--surface-2); border:1px solid var(--border-strong); border-radius:var(--radius-xs); padding:1px var(--sp-3); white-space:nowrap; }
+    .how-list code { font-family:var(--font-mono); font-size:0.9em; color:var(--text); white-space:nowrap; }
+    .dl-alt { margin:var(--sp-10) 0 var(--sp-5); text-align:center; }
+    .dl-alt h3 { font-size:17px; font-weight:600; }
+    .dl-alt p { font-size:14px; color:var(--text-2); margin-top:var(--sp-2); }
     .install-note { text-align:center; text-wrap:balance; color:var(--text-2); font-size:12.5px; margin-top:var(--sp-4); }
     .install-note code { font-size:0.95em; color:var(--text); white-space:nowrap; }
     .install-note a { text-decoration:underline; text-underline-offset:2px; }
 
     /* ---------- Uninstall + server cross-link (download section) ---------- */
     .install-label { display:block; margin:var(--sp-7) 0 var(--sp-3); }
-    .install-note.left { text-align:left; }
+    .install-note.left { text-align:left; text-wrap:pretty; font-size:13px; line-height:1.6; margin-top:var(--sp-5); }
     .server-link { display:flex; align-items:center; gap:var(--sp-6); max-width:800px; margin:var(--sp-8) auto 0; }
     .server-link > div { flex:1; min-width:0; }
     .server-link .btn { flex-shrink:0; }
@@ -726,6 +754,42 @@
     .callout .os-list .osn { display:inline-flex; align-items:center; gap:var(--sp-2); color:var(--text); font-weight:600; }
     .callout .os-list .osn .icon { width:15px; height:15px; }
     .callout kbd, .callout .mono { font-family:var(--font-mono); font-size:0.9em; background:var(--surface-2); border-radius:var(--radius-xs); padding:1px var(--sp-2); color:var(--accent-text); }
+    .callout[id], .callout li[id], #install-command { scroll-margin-top:calc(var(--sp-11) + var(--sp-6)); } /* clear the sticky nav */
+    .callout li:target { background:var(--accent-subtle); box-shadow:0 0 0 var(--sp-3) var(--accent-subtle); border-radius:1px; }
+    .callout.warn:target { border-color:var(--status-pending); }
+    .callout li a { text-decoration:underline; text-underline-offset:2px; }
+
+    /* ---------- macOS "Not Opened" guide (drawn in page tokens, not Apple artwork) ---------- */
+    .mac-guide { margin-bottom:var(--sp-7); }
+    .mac-guide summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:var(--sp-4); font-size:15px; font-weight:600; margin:calc(var(--sp-6) * -1); padding:var(--sp-5) var(--sp-6); }
+    .mac-guide summary:focus-visible { outline-offset:-2px; }
+    .mac-guide summary::-webkit-details-marker { display:none; }
+    .mac-guide summary .q-text { flex:1; min-width:0; }
+    .mac-guide summary .icon { width:18px; height:18px; flex-shrink:0; color:var(--text-2); }
+    .mac-guide summary .icon:last-child { transition:transform var(--dur-base); }
+    .mac-guide[open] summary .icon:last-child { transform:rotate(180deg); }
+    .mac-guide[open] summary { margin-bottom:0; }
+    .mac-sub { font-weight:400; color:var(--text-2); }
+    .mac-guide a { text-decoration:underline; text-underline-offset:2px; }
+    .mac-steps { list-style:none; counter-reset:mac; display:grid; grid-template-columns:repeat(3,1fr); gap:var(--sp-7); margin:var(--sp-5) 0; }
+    .mac-steps li { counter-increment:mac; }
+    .mac-steps h4 { font-size:14px; font-weight:600; margin:var(--sp-4) 0 var(--sp-2); }
+    .mac-steps h4::before { content:counter(mac) ". "; color:var(--accent-text); }
+    .callout p.mac-fine { font-size:12.5px; }
+    .mock { background:var(--surface-2); border:1px solid var(--border); border-radius:var(--radius-sm); height:208px; padding:var(--sp-5); display:flex; align-items:center; justify-content:center; font-size:11.5px; line-height:1.45; color:var(--text-2); }
+    .mock-win { width:100%; max-width:260px; background:var(--surface-overlay); border:1px solid var(--border-strong); border-radius:var(--radius-md); box-shadow:var(--shadow-2); }
+    .mock-win b { display:block; color:var(--text); font-size:12.5px; font-weight:600; margin-bottom:var(--sp-2); }
+    .mock-win span { display:block; }
+    .mock-dialog { padding:var(--sp-5); text-align:center; }
+    .mock-btns { display:flex; gap:var(--sp-3); margin-top:var(--sp-4); }
+    .mock-btns i { flex:1; position:relative; font-style:normal; font-weight:500; white-space:nowrap; text-align:center; padding:var(--sp-2) var(--sp-3); border-radius:var(--radius-xs); background:var(--surface-3); color:var(--text); }
+    .mock-btns .hit { background:var(--accent-solid); color:var(--on-accent-btn); font-weight:600; box-shadow:0 0 0 3px var(--surface-overlay), 0 0 0 5px var(--accent); }
+    .mock-cursor { position:absolute; right:-6px; bottom:-14px; width:22px; height:22px; fill:var(--text); stroke:var(--surface-overlay); stroke-width:1.5; stroke-linejoin:round; }
+    .mock-settings { display:grid; grid-template-columns:84px 1fr; max-width:288px; }
+    .mock-side { padding:var(--sp-4) var(--sp-3); border-right:1px solid var(--border); display:flex; flex-direction:column; gap:var(--sp-3); }
+    .mock-side u { height:6px; width:80%; border-radius:var(--radius-full); background:var(--surface-3); }
+    .mock-side em { font-style:normal; font-weight:600; line-height:1.3; color:var(--text); background:var(--accent-subtle-2); border-radius:var(--radius-xs); padding:var(--sp-2); margin:0 calc(var(--sp-2) * -1); }
+    .mock-main { padding:var(--sp-4) var(--sp-4) var(--sp-6); min-width:0; }
     .callout-2 { display:grid; grid-template-columns:1fr 1fr; gap:var(--sp-4); }
 
     /* ---------- FAQ ---------- */
@@ -773,6 +837,9 @@
       .hero-grid, .ram-grid, .showcase, .steps-grid { grid-template-columns:1fr; gap:var(--sp-8); }
       .showcase.rev { direction:ltr; }
       .fgrid, .dl-grid, .gallery { grid-template-columns:repeat(2,1fr); }
+      .mac-steps { grid-template-columns:1fr; }
+      .mac-steps li { display:grid; grid-template-columns:minmax(0,320px) 1fr; grid-template-rows:auto 1fr; column-gap:var(--sp-7); }
+      .mac-steps .mock { grid-row:1 / 3; }
       .gallery .gcard:nth-child(3) { grid-column:1 / -1; max-width:520px; }
       .hero h1 .h1-sub { font-size:36px; }
       .nav-links .nav-opt { display:none; } /* keep the bar on one line down to 681px */
@@ -794,6 +861,12 @@
       .compare caption { display:block; }
       .compare td { position:relative; border:0; padding:var(--sp-2) var(--sp-3) var(--sp-2) calc(96px + var(--sp-3) * 2); border-radius:var(--radius-xs); }
       .compare td::before { content:attr(data-label); content:attr(data-label) / ""; position:absolute; left:var(--sp-3); top:var(--sp-2); width:96px; font-weight:600; color:var(--text); } /* the hidden thead already names the column for screen readers */
+      .mac-steps li { display:block; }
+      .mac-sub { display:block; }
+      .install-main { flex-wrap:wrap; }
+      .install-main code { flex-basis:calc(100% - 40px); }
+      .install-main .copy-btn { width:100%; height:44px; justify-content:center; }
+      .install-tab { flex:1; height:44px; }
       .hero .lede { font-size:16px; }
       section { padding:var(--sp-9) 0; }
       .sec-head h2 { font-size:24px; }
@@ -860,7 +933,7 @@
         <a href="#features">Features</a>
         <a href="#terminal">Terminal</a>
         <a href="#how-to" class="nav-opt">How to</a>
-        <a href="#download">Download</a>
+        <a href="#download">Install</a>
         <a href="#faq" class="nav-opt">FAQ</a>
         <a href="cli/">Server edition</a>
         <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle color theme">
@@ -896,7 +969,7 @@
           </p>
           <div class="cta-row">
             <a href="#download" class="btn btn-primary">
-              <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Download for free
+              <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Install for free
             </a>
             <a href="https://github.com/kalfian/tunnel-pilot" class="btn btn-secondary">
               <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg> View source
@@ -1159,7 +1232,7 @@
         <ol class="steps" role="list">
           <li class="step reveal" id="howto-step-1">
             <div class="step-head"><span class="step-n" aria-hidden="true">1</span><h3>Install Tunnel Pilot</h3></div>
-            <p>Download it for macOS, Windows or Linux from the <a href="#download">download section</a>, or install it with one command. It is free and open source.</p>
+            <p>Install it on macOS, Windows or Linux with one command from the <a href="#download">install section</a>, or download a file there. It is free and open source.</p>
           </li>
           <li class="step reveal" id="howto-step-2">
             <div class="step-head"><span class="step-n" aria-hidden="true">2</span><h3>Add a tunnel</h3></div>
@@ -1254,86 +1327,184 @@
       <div class="wrap">
         <div class="sec-head center reveal">
           <span class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Free download</span>
-          <h2>Download Tunnel Pilot</h2>
-          <p>Grab a prebuilt release for your platform, or install with a single command. Then read the one-time first-launch note below.</p>
+          <h2>Install Tunnel Pilot</h2>
+          <p>The easiest way is to copy one command and paste it. It installs the newest version for you, and every step is below.</p>
         </div>
 
+        <!-- 1. Recommended: one command -->
+        <div class="install-box reveal" id="install-command">
+          <div class="install-tabs" role="tablist" aria-label="Your computer">
+            <button class="install-tab" type="button" role="tab" id="tab-mac" aria-controls="panel-mac" aria-selected="true">macOS</button>
+            <button class="install-tab" type="button" role="tab" id="tab-win" aria-controls="panel-win" aria-selected="false" tabindex="-1">Windows</button>
+            <button class="install-tab" type="button" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" tabindex="-1">Linux / WSL</button>
+          </div>
+          <div class="install-panel" id="panel-mac" role="tabpanel" aria-labelledby="tab-mac">
+            <h3 class="panel-os">macOS</h3>
+            <div class="install-cmd install-main">
+              <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
+              <code>curl -fsSL https://kalfian.github.io/<wbr>tunnel-pilot/<wbr>install.sh | bash</code>
+              <button class="btn btn-primary copy-btn" type="button" data-copy="curl -fsSL https://kalfian.github.io/tunnel-pilot/install.sh | bash">
+                <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy command</span><span class="sr-only"> for macOS</span>
+              </button>
+            </div>
+            <ol class="how-list">
+              <li><span class="js-copy">Click <strong>Copy command</strong></span><noscript>Select and copy the command</noscript> above.</li>
+              <li>Open Terminal: press <kbd>Command</kbd> + <kbd>Space</kbd>, type <strong>Terminal</strong> and press <kbd>Return</kbd>.</li>
+              <li>Click in the Terminal window, press <kbd>Command</kbd> + <kbd>V</kbd> to paste, then press <kbd>Return</kbd>. You&rsquo;ll see a progress bar while it downloads. A note about &ldquo;jq&rdquo; is harmless.</li>
+              <li>It&rsquo;s finished when you see <strong>&ldquo;Tunnel Pilot &hellip; installed!&rdquo;</strong> Tunnel Pilot is now in your Applications folder and opens by itself. Look for its icon in the menu bar at the top of the screen.</li>
+            </ol>
+            <p class="install-note left"><strong>Good to know:</strong> Tunnel Pilot is not notarized, meaning it hasn&rsquo;t been through Apple&rsquo;s automatic malware check, because that needs a paid developer account. This command removes the quarantine flag macOS puts on downloads, so that check is skipped and the &ldquo;Not Opened&rdquo; message doesn&rsquo;t appear.</p>
+          </div>
+          <div class="install-panel" id="panel-win" role="tabpanel" aria-labelledby="tab-win" hidden>
+            <h3 class="panel-os">Windows</h3>
+            <div class="install-cmd install-main">
+              <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
+              <code>powershell -ExecutionPolicy Bypass -c "irm https://kalfian.github.io/tunnel-pilot/install.ps1 | iex"</code>
+              <button class="btn btn-primary copy-btn" type="button" data-copy='powershell -ExecutionPolicy Bypass -c "irm https://kalfian.github.io/tunnel-pilot/install.ps1 | iex"'>
+                <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy command</span><span class="sr-only"> for Windows</span>
+              </button>
+            </div>
+            <ol class="how-list">
+              <li><span class="js-copy">Click <strong>Copy command</strong></span><noscript>Select and copy the command</noscript> above.</li>
+              <li>Open PowerShell: click <strong>Start</strong>, type <strong>PowerShell</strong> and press <kbd>Enter</kbd>.</li>
+              <li>Click in the PowerShell window, press <kbd>Ctrl</kbd> + <kbd>V</kbd> to paste, then press <kbd>Enter</kbd>. It downloads the installer and runs it for you, with no setup windows to click through.</li>
+              <li>It&rsquo;s finished when you see <strong>&ldquo;Tunnel Pilot &hellip; installed!&rdquo;</strong> It doesn&rsquo;t open by itself: click <strong>Start</strong>, type <strong>Tunnel Pilot</strong> and press <kbd>Enter</kbd>.</li>
+            </ol>
+            <p class="install-note left"><strong>Good to know:</strong> it installs for your Windows account only. The app is not code-signed, so Windows may still show &ldquo;Windows protected your PC&rdquo;. If it does, click <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+          </div>
+          <div class="install-panel" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux" hidden>
+            <h3 class="panel-os">Linux / WSL</h3>
+            <div class="install-cmd install-main">
+              <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
+              <code>curl -fsSL https://kalfian.github.io/<wbr>tunnel-pilot/<wbr>install.sh | bash</code>
+              <button class="btn btn-primary copy-btn" type="button" data-copy="curl -fsSL https://kalfian.github.io/tunnel-pilot/install.sh | bash">
+                <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy command</span><span class="sr-only"> for Linux / WSL</span>
+              </button>
+            </div>
+            <ol class="how-list">
+              <li><span class="js-copy">Click <strong>Copy command</strong></span><noscript>Select and copy the command</noscript> above and open your terminal.</li>
+              <li>Paste with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd> and press <kbd>Enter</kbd>.</li>
+              <li>It&rsquo;s finished when you see <strong>&ldquo;Tunnel Pilot &hellip; installed!&rdquo;</strong> Open Tunnel Pilot from your app menu, or run <code>tunnel-pilot</code>.</li>
+            </ol>
+            <p class="install-note left"><strong>Good to know:</strong> it installs the AppImage in your home folder, so it doesn&rsquo;t need your password.</p>
+          </div>
+        </div>
+
+        <!-- 2. Secondary: files -->
+        <div class="dl-alt reveal">
+          <h3>Prefer a file?</h3>
+          <p>Download it and install it yourself. Each download starts right away.</p>
+        </div>
+
+        <!-- Direct file links: bump the version here on each release. The script at the
+             end of the page points them at the newest release when the API answers. -->
         <div class="dl-grid">
           <article class="dl-card reveal" id="dl-macos">
             <div class="dl-os">
               <svg class="icon" aria-hidden="true"><use href="#i-apple"/></svg>
-              <h3>macOS</h3>
+              <h4>macOS</h4>
               <span class="dl-badge" hidden>Detected</span>
             </div>
             <p class="dl-formats">.dmg &middot; Intel + Apple&nbsp;Silicon</p>
-            <a class="btn btn-primary" href="https://github.com/kalfian/tunnel-pilot/releases/latest">
+            <a class="btn btn-secondary" href="https://github.com/kalfian/tunnel-pilot/releases/download/v2.6.0/Tunnel.Pilot_2.6.0_universal.dmg" data-asset=".dmg">
               <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Download .dmg
             </a>
+            <p class="dl-first">macOS blocks the first launch. <a href="#first-launch-macos">How to open it</a></p>
           </article>
           <article class="dl-card reveal" id="dl-windows">
             <div class="dl-os">
               <svg class="icon" aria-hidden="true"><use href="#i-windows"/></svg>
-              <h3>Windows</h3>
+              <h4>Windows</h4>
               <span class="dl-badge" hidden>Detected</span>
             </div>
             <p class="dl-formats">.exe &middot; NSIS installer (x64)</p>
-            <a class="btn btn-primary" href="https://github.com/kalfian/tunnel-pilot/releases/latest">
+            <a class="btn btn-secondary" href="https://github.com/kalfian/tunnel-pilot/releases/download/v2.6.0/Tunnel.Pilot_2.6.0_x64-setup.exe" data-asset="-setup.exe">
               <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Download .exe
             </a>
+            <p class="dl-first">Windows warns on first run. <a href="#first-launch-windows">What to click</a></p>
           </article>
           <article class="dl-card reveal" id="dl-linux">
             <div class="dl-os">
               <svg class="icon" aria-hidden="true"><use href="#i-linux"/></svg>
-              <h3>Linux</h3>
+              <h4>Linux</h4>
               <span class="dl-badge" hidden>Detected</span>
             </div>
-            <p class="dl-formats">.AppImage &middot; .deb &middot; .rpm</p>
-            <a class="btn btn-primary" href="https://github.com/kalfian/tunnel-pilot/releases/latest">
-              <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Download
+            <p class="dl-formats">x64 &middot; also as <a href="https://github.com/kalfian/tunnel-pilot/releases/download/v2.6.0/Tunnel.Pilot_2.6.0_amd64.deb" data-asset=".deb">.deb</a> or <a href="https://github.com/kalfian/tunnel-pilot/releases/download/v2.6.0/Tunnel.Pilot-2.6.0-1.x86_64.rpm" data-asset=".rpm">.rpm</a></p>
+            <a class="btn btn-secondary" href="https://github.com/kalfian/tunnel-pilot/releases/download/v2.6.0/Tunnel.Pilot_2.6.0_amd64.AppImage" data-asset=".AppImage">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg> Download .AppImage
             </a>
+            <p class="dl-first">Make the AppImage executable first. <a href="#first-launch-linux">See how</a></p>
           </article>
         </div>
 
-        <p style="text-align:center;color:var(--text-3);font-size:12.5px;margin-bottom:var(--sp-8);">
-          Every button downloads from the latest GitHub release &mdash;
-          <a href="https://github.com/kalfian/tunnel-pilot/releases">browse all releases</a>.
+        <!-- macOS first launch. A plain <details>, so it also works without JS; clicking
+             "Download .dmg" opens it and scrolls here. -->
+        <details class="callout warn mac-guide reveal" id="first-launch-macos">
+          <summary>
+            <svg class="icon" aria-hidden="true"><use href="#i-apple"/></svg>
+            <span class="q-text">Mac says &ldquo;Tunnel Pilot.app&rdquo; Not Opened? <span class="mac-sub">Here&rsquo;s what to click, in 3 steps</span></span>
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+          </summary>
+          <p>Open the downloaded <strong>.dmg</strong>, drag Tunnel Pilot into <strong>Applications</strong>, then open it from there. macOS stops it the first time. This is how you allow it on <strong>macOS 15 and later</strong>:</p>
+          <ol class="mac-steps">
+            <li>
+              <div class="mock" role="img" aria-label="Drawing of the macOS message titled Tunnel Pilot.app Not Opened, with two buttons: Move to Trash, and Done. Done is highlighted.">
+                <div class="mock-win mock-dialog">
+                  <b>&ldquo;Tunnel Pilot.app&rdquo; Not&nbsp;Opened</b>
+                  <span>Apple could not verify &ldquo;Tunnel Pilot.app&rdquo; is free of malware that may harm your Mac or compromise your privacy.</span>
+                  <div class="mock-btns"><i>Move to Trash</i><i class="hit">Done<svg class="mock-cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6.2 1.6L9.5 19z"/></svg></i></div>
+                </div>
+              </div>
+              <h4>Click Done</h4>
+              <p>Don&rsquo;t click Move to Trash, which removes the app.</p>
+            </li>
+            <li>
+              <div class="mock" role="img" aria-label="Drawing of System Settings with Privacy &amp; Security selected. Under Security, next to Tunnel Pilot, the Open Anyway button is highlighted.">
+                <div class="mock-win mock-settings">
+                  <div class="mock-side"><u></u><u></u><em>Privacy &amp; Security</em><u></u></div>
+                  <div class="mock-main">
+                    <b>Security</b>
+                    <span>&ldquo;Tunnel Pilot.app&rdquo; was blocked</span>
+                    <div class="mock-btns"><i class="hit">Open Anyway<svg class="mock-cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6.2 1.6L9.5 19z"/></svg></i></div>
+                  </div>
+                </div>
+              </div>
+              <h4>Click Open Anyway in System Settings</h4>
+              <p>Open the Apple menu, then <strong>System Settings &rarr; Privacy &amp; Security</strong>, and scroll down to Security. The button stays for about an hour; if it&rsquo;s gone, open the app again.</p>
+            </li>
+            <li>
+              <div class="mock" role="img" aria-label="Drawing of a second message asking whether to open Tunnel Pilot.app. The Open Anyway button is highlighted.">
+                <div class="mock-win mock-dialog">
+                  <b>Open &ldquo;Tunnel Pilot.app&rdquo;?</b>
+                  <span>macOS asks one last time, then wants your password or Touch&nbsp;ID.</span>
+                  <div class="mock-btns"><i class="hit">Open Anyway<svg class="mock-cursor" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6.2 1.6L9.5 19z"/></svg></i></div>
+                </div>
+              </div>
+              <h4>Confirm with Open Anyway</h4>
+              <p>Enter your Mac password or use Touch ID. From now on Tunnel Pilot opens normally.</p>
+            </li>
+          </ol>
+          <p class="mac-fine">Simplified drawings; your Mac&rsquo;s windows look a little different.</p>
+          <p><strong>On macOS 14 and earlier:</strong> right-click the app in Finder, choose Open, then Open again.</p>
+          <p><strong>Why this happens:</strong> Tunnel Pilot is not notarized, meaning it hasn&rsquo;t been through Apple&rsquo;s automatic malware check, because that needs a paid developer account. The message means Apple hasn&rsquo;t checked the app, not that it found malware. The <a href="#install-command">install command</a> skips this check, so the message doesn&rsquo;t appear there.</p>
+        </details>
+
+        <p style="text-align:center;color:var(--text-2);font-size:12.5px;margin-bottom:var(--sp-8);">
+          Looking for an older version?
+          <a href="https://github.com/kalfian/tunnel-pilot/releases" style="color:var(--link-on-bg);text-decoration:underline;text-underline-offset:2px;">Browse all releases</a>.
         </p>
 
-        <!-- one-command install -->
-        <div class="reveal" style="max-width:800px;margin:0 auto;">
-          <div class="install-tabs" role="tablist" aria-label="Install command by platform">
-            <button class="install-tab" type="button" role="tab" id="tab-unix" aria-controls="panel-unix" aria-selected="true">macOS / Linux / WSL</button>
-            <button class="install-tab" type="button" role="tab" id="tab-win" aria-controls="panel-win" aria-selected="false" tabindex="-1">Windows (PowerShell)</button>
+        <!-- uninstall -->
+        <div class="install-box reveal" id="uninstall">
+          <span class="eyebrow install-label">Uninstall on macOS or Linux</span>
+          <div class="install-cmd">
+            <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
+            <code>curl -fsSL https://kalfian.github.io/<wbr>tunnel-pilot/<wbr>uninstall.sh | bash</code>
+            <button class="copy-btn" type="button" data-copy="curl -fsSL https://kalfian.github.io/tunnel-pilot/uninstall.sh | bash">
+              <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span><span class="sr-only"> uninstall command</span>
+            </button>
           </div>
-          <div class="install-panel" id="panel-unix" role="tabpanel" aria-labelledby="tab-unix">
-            <div class="install-cmd">
-              <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
-              <code>curl -fsSL https://kalfian.github.io/<wbr>tunnel-pilot/<wbr>install.sh | bash</code>
-              <button class="copy-btn" type="button" data-copy="curl -fsSL https://kalfian.github.io/tunnel-pilot/install.sh | bash">
-                <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span><span class="sr-only"> install command</span>
-              </button>
-            </div>
-            <p class="install-note">The installer detects your platform, downloads the latest release, and launches the app.</p>
-            <span class="eyebrow install-label" id="uninstall">Uninstall</span>
-            <div class="install-cmd">
-              <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
-              <code>curl -fsSL https://kalfian.github.io/<wbr>tunnel-pilot/<wbr>uninstall.sh | bash</code>
-              <button class="copy-btn" type="button" data-copy="curl -fsSL https://kalfian.github.io/tunnel-pilot/uninstall.sh | bash">
-                <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span><span class="sr-only"> uninstall command</span>
-              </button>
-            </div>
-            <p class="install-note">Removes the app and keeps your forwards and settings. Add <code>-s -- --purge</code> to delete those and the stored passwords too.</p>
-          </div>
-          <div class="install-panel" id="panel-win" role="tabpanel" aria-labelledby="tab-win" hidden>
-            <div class="install-cmd">
-              <svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>
-              <code>powershell -ExecutionPolicy Bypass -c "irm https://kalfian.github.io/tunnel-pilot/install.ps1 | iex"</code>
-              <button class="copy-btn" type="button" data-copy='powershell -ExecutionPolicy Bypass -c "irm https://kalfian.github.io/tunnel-pilot/install.ps1 | iex"'>
-                <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span><span class="sr-only"> install command</span>
-              </button>
-            </div>
-            <p class="install-note">The installer detects your platform, downloads the latest release, and launches the app. To uninstall, remove Tunnel Pilot from Settings &rarr; Apps &rarr; Installed apps.</p>
-          </div>
+          <p class="install-note">Removes the app and keeps your forwards and settings. Add <code>-s -- --purge</code> to delete those and the stored passwords too. On Windows, remove Tunnel Pilot from Settings &rarr; Apps &rarr; Installed apps.</p>
         </div>
 
         <!-- cross-link: server edition -->
@@ -1353,24 +1524,24 @@
         <div class="sec-head reveal">
           <span class="eyebrow"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> Before you run it</span>
           <h2>First launch &amp; upgrading from v1</h2>
-          <p>Two things worth 30 seconds: how to open the unsigned app, and what happens to your existing tunnels.</p>
+          <p>What to click when your OS stops the unsigned app, and what happens to your existing tunnels.</p>
         </div>
 
         <div class="callout-2">
           <!-- Unsigned first-launch -->
           <div class="callout warn reveal">
             <h3><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> Opening the unsigned app</h3>
-            <p>Tunnel Pilot is open-source and <strong>not code-signed</strong> &mdash; signing certificates cost money this project doesn't have. Your OS may warn on first launch. This is expected and safe.</p>
+            <p>Tunnel Pilot is open-source and <strong>not code-signed</strong> &mdash; signing certificates cost money this project doesn't have. macOS and Windows warn about that on first launch.</p>
             <ul class="os-list">
               <li>
                 <span class="osn"><svg class="icon" aria-hidden="true"><use href="#i-apple"/></svg> macOS</span>
-                <span>Gatekeeper says the developer "cannot be verified." Right-click (or Control-click) the app in Finder &rarr; <strong>Open</strong> &rarr; <strong>Open</strong>. Once only. (Or System Settings &rarr; Privacy &amp; Security &rarr; "Open Anyway".)</span>
+                <span>Click <strong>Done</strong>, then <strong>Open Anyway</strong> in System Settings. See the <a href="#first-launch-macos">3 steps with pictures</a>.</span>
               </li>
-              <li>
+              <li id="first-launch-windows">
                 <span class="osn"><svg class="icon" aria-hidden="true"><use href="#i-windows"/></svg> Windows</span>
                 <span>SmartScreen shows "Windows protected your PC." Click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.</span>
               </li>
-              <li>
+              <li id="first-launch-linux">
                 <span class="osn"><svg class="icon" aria-hidden="true"><use href="#i-linux"/></svg> Linux</span>
                 <span>AppImage: <span class="mono">chmod +x Tunnel-Pilot*.AppImage</span> then run it. <span class="mono">.deb</span>/<span class="mono">.rpm</span> install normally.</span>
               </li>
@@ -1436,7 +1607,7 @@
           </details>
           <details class="faq reveal">
             <summary><span class="q-text">Is Tunnel Pilot safe?</span> <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
-            <p>Passwords live in your OS keychain (macOS Keychain, Windows Credential Manager, Secret Service) and never go into backups. Each SSH server&rsquo;s host key is pinned on the first connection, <code>~/.ssh/known_hosts</code> is honoured read-only, and a changed key is refused until you verify and trust it. Updates are signed and verified with minisign. The installer itself is not code-signed, because signing certificates cost money this open-source project doesn&rsquo;t have, so your OS warns on first launch: on macOS right-click the app and choose Open; on Windows click More info, then Run anyway.</p>
+            <p>Passwords live in your OS keychain (macOS Keychain, Windows Credential Manager, Secret Service) and never go into backups. Each SSH server&rsquo;s host key is pinned on the first connection, <code>~/.ssh/known_hosts</code> is honoured read-only, and a changed key is refused until you verify and trust it. Updates are signed and verified with minisign. The installer itself is not code-signed or notarized by Apple, because signing certificates cost money this open-source project doesn&rsquo;t have, so your OS warns on first launch. On macOS 15 and later, open the app once and click Done, then click Open Anyway in System Settings, under Privacy &amp; Security; on macOS 14 and earlier, right-click the app and choose Open. On Windows, click More info, then Run anyway.</p>
           </details>
           <details class="faq reveal">
             <summary><span class="q-text">How much memory does Tunnel Pilot use?</span> <svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></summary>
@@ -1502,10 +1673,9 @@
     // ---- OS detection: highlight the right download card + default install tab ----
     (function () {
       var ua = navigator.userAgent || '';
-      var p = navigator.platform || '';
-      var isWin = /Win/i.test(p) || /Windows/i.test(ua);
-      var isMac = /Mac/i.test(p) && !/iP(hone|ad|od)/i.test(ua);
-      var isLinux = /Linux/i.test(p) && !/Android/i.test(ua) && !isWin;
+      var isWin = /Windows/i.test(ua);
+      var isMac = /Macintosh/i.test(ua) && !(navigator.maxTouchPoints > 1); // iPads say "Macintosh" too
+      var isLinux = /Linux/i.test(ua) && !/Android/i.test(ua);
       var id = isMac ? 'dl-macos' : isWin ? 'dl-windows' : isLinux ? 'dl-linux' : null;
       if (id) {
         var card = document.getElementById(id);
@@ -1514,6 +1684,41 @@
         if (badge) badge.hidden = false;
       }
       if (isWin) selectTab('win');
+      if (isLinux) selectTab('linux');
+    })();
+
+    // ---- Download links: point them at the newest release's files ----
+    // Any failure (offline, API rate limit, missing file) keeps the links in the markup.
+    (function () {
+      if (!window.fetch) return;
+      var base = 'https://github.com/kalfian/tunnel-pilot/releases/download/';
+      fetch('https://api.github.com/repos/kalfian/tunnel-pilot/releases/latest')
+        .then(function (res) { return res.ok ? res.json() : Promise.reject(res.status); })
+        .then(function (release) {
+          document.querySelectorAll('a[data-asset]').forEach(function (link) {
+            var suffix = link.getAttribute('data-asset');
+            var asset = release.assets.filter(function (a) { return a.name.slice(-suffix.length) === suffix; })[0];
+            if (asset && asset.browser_download_url.indexOf(base) === 0) link.href = asset.browser_download_url;
+          });
+        })
+        .catch(function () {});
+    })();
+
+    // ---- macOS guide: open it for links to it, and show it once the .dmg download starts ----
+    (function () {
+      var guide = document.getElementById('first-launch-macos');
+      function openFromHash() { if (location.hash === '#first-launch-macos') guide.open = true; }
+      openFromHash();
+      window.addEventListener('hashchange', openFromHash);
+      document.querySelectorAll('a[href="#first-launch-macos"]').forEach(function (a) {
+        a.addEventListener('click', function () { guide.open = true; });
+      });
+      document.querySelector('a[data-asset=".dmg"]').addEventListener('click', function () {
+        // The link itself is left alone, so the download always starts.
+        guide.open = true;
+        guide.scrollIntoView({ block: 'start' });
+        announce('Download started. The steps for opening Tunnel Pilot on a Mac are now shown below the download buttons.');
+      });
     })();
 
     // ---- Install tabs (WAI-ARIA tabs: roving tabindex, arrows/Home/End, auto-activate) ----
